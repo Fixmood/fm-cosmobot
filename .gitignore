@@ -40,3 +40,28 @@ backups/
 
 # backup copies with a suffix after the marker (FM.hs.bak.proxy.20260826131048)
 *.bak.*
+# FM bridge microservices & frontend
+*/node_modules/
+*/dist/
+*/venv/
+*/__pycache__/
+*/history/
+*/profile/
+*/tiles/
+*/wiki_cache/
+*/gen_imgs/
+*/cache/
+*/videos/
+*/audio/
+*/downloads/
+fm-*/config.json
+!fm-*/config.example.json
+fm-*/cookie.txt
+fm-*/state.json
+fm-*/diary.json
+fm-*/traces.jsonl
+fm-*/latest_login.png
+fm-agy-bridge/model.json
+fm-agy-bridge/plugins.json
+fm-agy-bridge/primary_account.txt
+fm-agy-bridge/sentinel_state.json

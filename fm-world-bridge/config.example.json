@@ -1,0 +1,12 @@
+{
+  "enabled": true,
+  "mode": "drive",
+  "step_interval_sec": 45,
+  "auto_next_route": true,
+  "auto_share_enabled": false,
+  "auto_share_group_id": "",
+  "auto_share_daily_limit": 2,
+  "auto_share_date": "",
+  "auto_share_sent_today": 0,
+  "tile_style": "amap"
+}
