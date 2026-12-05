@@ -895,12 +895,10 @@ class RetainedSnapshotImportTest(unittest.TestCase):
                 self.assertEqual(len(full), 25)
                 self.assertEqual(len(recent), 7)
                 self.assertEqual(full[0]["competition_date"], (today - timedelta(days=24)).isoformat())
-                os.environ["FM_REPORT_FONT"] = str(Path(__file__).parent.parent / "msyh.ttc")
                 png = render_score_chart(db, "", "Fixmood", "虎杯", 30, "speed")
                 self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
                 with Image.open(io.BytesIO(png)) as image:
-                    expected_height = max(1040, 790 + 25 * 31 + 100)
-                    self.assertEqual(image.size, (1600, expected_height))
+                    self.assertEqual(image.size, (2200, 760))
             finally:
                 db.close()
 
