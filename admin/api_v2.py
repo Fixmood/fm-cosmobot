@@ -32,6 +32,36 @@ except ModuleNotFoundError:  # pragma: no cover - 老版本 Python 兜底
 RUNTIME = "/runtime"
 BOT_DB = os.path.join(RUNTIME, "cosmobot.sqlite3")
 HUMANLIKE_DIR = os.path.join(RUNTIME, "humanlike")
+GROUP_ALIASES_FILE = "/data/group_aliases.json"
+
+
+def _load_group_aliases() -> dict[str, str]:
+    try:
+        with open(GROUP_ALIASES_FILE, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        if isinstance(data, dict):
+            return {str(k).strip(): str(v).strip() for k, v in data.items() if str(k).strip() and str(v).strip()}
+    except Exception:
+        pass
+    return {}
+
+
+def group_rename(group_id: object, name: object, actor: str = "admin") -> dict:
+    gid = str(group_id or "").strip()
+    if not gid or len(gid) > 128:
+        raise ApiError("非法的群/会话 ID", 400)
+    clean_name = str(name or "").strip()[:80]
+    aliases = _load_group_aliases()
+    if clean_name:
+        aliases[gid] = clean_name
+    else:
+        aliases.pop(gid, None)
+    os.makedirs(os.path.dirname(GROUP_ALIASES_FILE), exist_ok=True)
+    tmp = GROUP_ALIASES_FILE + ".tmp-" + secrets.token_hex(4)
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(aliases, handle, ensure_ascii=False, indent=2)
+    os.replace(tmp, GROUP_ALIASES_FILE)
+    return {"group_id": gid, "name": clean_name, "saved": True}
 
 
 # ── 基础读取 ──────────────────────────────────────────────
@@ -106,7 +136,37 @@ def _config() -> dict:
 
 
 # ── 拟人模式 ──────────────────────────────────────────────
+def _domain_humanlike_get() -> dict | None:
+    try:
+        from urllib.request import urlopen
+        with urlopen("http://fm-domain:8077/humanlike", timeout=2.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    return None
+
+
+def _domain_humanlike_set(scope: str, enabled: bool) -> None:
+    try:
+        from urllib.request import Request, urlopen
+        req = Request(
+            "http://fm-domain:8077/humanlike",
+            data=json.dumps({"scope": scope, "enabled": enabled}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(req, timeout=2.5) as resp:
+            resp.read()
+    except Exception:
+        pass
+
+
 def humanlike_scopes() -> list[str]:
+    dom = _domain_humanlike_get()
+    if dom and isinstance(dom.get("scopes"), list):
+        return [str(s).strip() for s in dom["scopes"] if str(s).strip()]
     raw = _read(os.path.join(HUMANLIKE_DIR, "proactive.txt"), 8192)
     scopes: list[str] = []
     for row in raw.splitlines():
@@ -135,6 +195,12 @@ def humanlike_state() -> dict:
 
 def humanlike_set_scopes(scopes: list[str]) -> dict:
     clean = [s.strip() for s in scopes if isinstance(s, str) and s.strip()]
+    before = set(humanlike_scopes())
+    after = set(clean)
+    for sc in after - before:
+        _domain_humanlike_set(sc, True)
+    for sc in before - after:
+        _domain_humanlike_set(sc, False)
     _write(os.path.join(HUMANLIKE_DIR, "scopes.txt"), "\n".join(clean) + ("\n" if clean else ""))
     now = int(time.time())
     today = time.strftime("%Y-%m-%d")
@@ -181,24 +247,79 @@ def member_search(query: str, limit: int = 30000) -> dict:
     return {"matches": matches}
 
 
-def message_search(query: str, chat: str, days: int, limit: int) -> dict:
+def _parse_image_urls(raw: object) -> list[dict]:
+    text = str(raw or "").strip()
+    if not text or text == "[]":
+        return []
+    tokens: list[str] = []
+    if text.startswith("["):
+        try:
+            arr = json.loads(text)
+            if isinstance(arr, list):
+                tokens = [str(x).strip() for x in arr if str(x).strip()]
+        except Exception:
+            tokens = []
+    if not tokens:
+        tokens = [t.strip() for t in re.split(r"[\s,;]+", text) if t.strip()]
+    out: list[dict] = []
+    for tok in tokens:
+        if tok.startswith("media:"):
+            fid = tok[6:].strip()
+            if fid:
+                out.append({"kind": "media", "id": fid, "src": "/api/v2/media?id=" + fid})
+        elif tok.startswith("http://") or tok.startswith("https://"):
+            out.append({"kind": "url", "id": "", "src": tok})
+    return out
+
+
+def media_file_read(file_id: str) -> tuple[bytes, str]:
+    fid = str(file_id or "").strip()
+    if not fid or len(fid) > 128 or not re.match(r"^[A-Za-z0-9._-]+$", fid):
+        raise ApiError("非法的媒体文件 ID", 400)
+    rows = _query("SELECT mime_type, path FROM media_files WHERE file_id = ? LIMIT 1", (fid,))
+    if not rows:
+        raise ApiError("媒体文件不存在：" + fid, 404)
+    rel_path = str(rows[0].get("path") or "").lstrip("/\\")
+    mime = str(rows[0].get("mime_type") or "image/png")
+    root_real = os.path.realpath(RUNTIME)
+    target = os.path.realpath(os.path.join(root_real, rel_path))
+    if not (target == root_real or target.startswith(root_real + os.sep)):
+        raise ApiError("非法媒体路径", 403)
+    if not os.path.isfile(target):
+        raise ApiError("磁盘上找不到媒体文件：" + rel_path, 404)
+    with open(target, "rb") as handle:
+        return handle.read(), mime
+
+
+def message_search(query: str, chat: str, days: int, limit: int, offset: int = 0,
+                   has_images: bool = False, bot_only: bool = False) -> dict:
     limit = max(1, min(200, limit))
-    sql = ("SELECT chat_id, sender_id, sender_username, is_bot, body_text, recorded_at, image_urls "
-           "FROM chat_log WHERE 1=1")
+    offset = max(0, offset)
+    where = " WHERE 1=1"
     params: list[Any] = []
     if query:
-        sql += " AND body_text LIKE ?"
+        where += " AND body_text LIKE ?"
         params.append(f"%{query}%")
     if chat:
-        sql += " AND chat_id = ?"
+        where += " AND chat_id = ?"
         params.append(chat)
     if days > 0:
-        sql += " AND recorded_at >= ?"
-        params.append(time.time() - days * 86400)
-    sql += " ORDER BY id DESC LIMIT ?"
-    params.append(limit)
-    rows = _query(sql, tuple(params))
-    return {"rows": rows, "count": len(rows)}
+        where += " AND recorded_at >= datetime('now', ?)"
+        params.append(f"-{days} days")
+    if has_images:
+        where += " AND image_urls IS NOT NULL AND image_urls != '' AND image_urls != '[]'"
+    if bot_only:
+        where += " AND is_bot = 1"
+
+    total_rows = _query("SELECT COUNT(*) n FROM chat_log" + where, tuple(params))
+    total = int(total_rows[0]["n"]) if total_rows else 0
+
+    sql = ("SELECT id, platform_key, kind_key, chat_id, sender_id, sender_username, is_bot, body_text, recorded_at, image_urls "
+           "FROM chat_log" + where + " ORDER BY id DESC LIMIT ? OFFSET ?")
+    rows = _query(sql, tuple(params) + (limit, offset))
+    for row in rows:
+        row["images"] = _parse_image_urls(row.get("image_urls"))
+    return {"rows": rows, "count": len(rows), "total": total, "limit": limit, "offset": offset}
 
 
 # ── 工具审计 ──────────────────────────────────────────────
@@ -255,21 +376,51 @@ def groups_overview(domain: Callable[[str], Any]) -> dict:
     if isinstance(items, dict):
         items = items.get("groups", [])
     scopes = set(humanlike_scopes())
-    result = []
+    counts = {str(row.get("chat_id")): row.get("n") for row in _query(
+        "SELECT chat_id, COUNT(*) n FROM chat_log GROUP BY chat_id")}
+    chat_groups = {str(row.get("chat_id")) for row in _query(
+        "SELECT DISTINCT CAST(chat_id AS TEXT) chat_id FROM chat_log WHERE kind_key='ChatGroup' AND chat_id IS NOT NULL")}
+
+    by_id: dict[str, dict] = {}
     for group in items if isinstance(items, list) else []:
-        gid = str(group.get("group_id") or group.get("id") or "")
-        result.append({
+        gid = str(group.get("group_id") or group.get("id") or "").strip()
+        if not gid:
+            continue
+        by_id[gid] = {
             "group_id": gid,
             "name": group.get("display_name") or group.get("name") or gid,
             "status": group.get("status") or "",
             "humanlike": f"qq:group:{gid}" in scopes,
             "features": group.get("features") or {},
-        })
-    counts = {str(row.get("chat_id")): row.get("n") for row in _query(
-        "SELECT chat_id, COUNT(*) n FROM chat_log GROUP BY chat_id")}
-    for row in result:
-        row["messages"] = int(counts.get(str(row["group_id"])) or 0)
-    result.sort(key=lambda r: -r["messages"])
+            "messages": int(counts.get(gid) or 0),
+        }
+    for gid in chat_groups:
+        if gid and gid not in by_id:
+            by_id[gid] = {
+                "group_id": gid,
+                "name": gid,
+                "status": "chat_log",
+                "humanlike": f"qq:group:{gid}" in scopes,
+                "features": {},
+                "messages": int(counts.get(gid) or 0),
+            }
+    for sc in scopes:
+        if sc.startswith("qq:group:"):
+            gid = sc[len("qq:group:"):].strip()
+            if gid and gid not in by_id:
+                by_id[gid] = {
+                    "group_id": gid,
+                    "name": gid,
+                    "status": "humanlike",
+                    "humanlike": True,
+                    "features": {},
+                    "messages": int(counts.get(gid) or 0),
+                }
+    aliases = _load_group_aliases()
+    for gid, alias in aliases.items():
+        if gid in by_id:
+            by_id[gid]["name"] = alias
+    result = sorted(by_id.values(), key=lambda r: -r["messages"])
     return {"groups": result}
 
 
@@ -471,24 +622,24 @@ def _int_param(value: object, default: int, low: int, high: int) -> int:
 
 
 def _group_names(domain: Any) -> dict[str, str]:
-    """从 fm-domain 的 /groups 取群名；取不到就返回空 dict（调用方回退显示 id）。"""
+    """从 fm-domain 的 /groups 取群名，并合并后台自定义群备注名。"""
     names: dict[str, str] = {}
-    if not callable(domain):
-        return names
-    try:
-        result = domain("/groups") or {}
-    except Exception:
-        return names
-    items = result.get("data") if isinstance(result, dict) else result
-    if isinstance(items, dict):
-        items = items.get("groups") or items.get("data") or []
-    for group in items if isinstance(items, list) else []:
-        if not isinstance(group, dict):
-            continue
-        gid = str(group.get("group_id") or group.get("id") or "").strip()
-        name = str(group.get("display_name") or group.get("name") or "").strip()
-        if gid and name:
-            names[gid] = name
+    if callable(domain):
+        try:
+            result = domain("/groups") or {}
+        except Exception:
+            result = {}
+        items = result.get("data") if isinstance(result, dict) else result
+        if isinstance(items, dict):
+            items = items.get("groups") or items.get("data") or []
+        for group in items if isinstance(items, list) else []:
+            if not isinstance(group, dict):
+                continue
+            gid = str(group.get("group_id") or group.get("id") or "").strip()
+            name = str(group.get("display_name") or group.get("name") or "").strip()
+            if gid and name:
+                names[gid] = name
+    names.update(_load_group_aliases())
     return names
 
 
@@ -657,7 +808,7 @@ def _trigger_scope(group_id: object) -> str:
     gid = str(group_id or "").strip()
     if not gid:
         raise ApiError("缺少 group_id（QQ 群号）")
-    # 已带平台前缀（如 "qq:216063968"）时原样使用；matrix 的房间 id 自带冒号。
+    # 已带平台前缀（如 "qq:20001"）时原样使用；matrix 的房间 id 自带冒号。
     return gid if ":" in gid else "qq:" + gid
 
 
@@ -2054,6 +2205,285 @@ def memory_file_write(rel_path: object, content: object, actor: str = "admin") -
     }
 
 
+def memory_file_delete(rel_path: object, actor: str = "admin") -> dict:
+    """DELETE /api/v2/memory/file 或 POST /api/v2/memory/delete：备份后删除。"""
+    rel, target = _memory_resolve(rel_path)
+    if os.path.isdir(target):
+        raise ApiError("目标是一个目录，不支持删除：" + rel)
+    if not os.path.isfile(target):
+        raise ApiError("文件不存在：" + rel, 404)
+    backup_path = target + ".bak-admin-del-" + _stamp() + "-" + secrets.token_hex(2)
+    try:
+        with open(backup_path, "wb") as handle:
+            handle.write(_read_bytes(target))
+        os.unlink(target)
+    except OSError as exc:
+        raise ApiError("删除文件失败：" + str(exc), 500)
+    return {
+        "path": rel,
+        "absolute": target,
+        "backup": backup_path,
+        "deleted": True,
+        "note": "文件已备份后删除，如需恢复可从同目录 .bak-admin-del-* 还原。",
+    }
+
+
+def memory_health() -> dict:
+    """GET /api/v2/memory/health：扫描 /runtime/memory 统计分布、空文件、超大文件与冗余备份。"""
+    root_real = os.path.realpath(MEMORY_ROOT)
+    categories: dict[str, dict[str, int]] = {}
+    empty_files: list[dict] = []
+    large_files: list[dict] = []
+    backup_files: list[dict] = []
+    total_files = 0
+    total_bytes = 0
+    for dirpath, dirnames, filenames in os.walk(root_real):
+        dirnames[:] = [d for d in dirnames if d not in (".git", "__pycache__")]
+        for fn in filenames:
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, root_real).replace("\\", "/")
+            try:
+                sz = os.path.getsize(full)
+            except OSError:
+                sz = 0
+            if ".bak-admin" in fn:
+                backup_files.append({"path": rel, "bytes": sz})
+                continue
+            total_files += 1
+            total_bytes += sz
+            parts = rel.split("/")
+            cat = "/".join(parts[:2]) if len(parts) >= 2 else (parts[0] if parts else "root")
+            entry = categories.setdefault(cat, {"count": 0, "bytes": 0})
+            entry["count"] += 1
+            entry["bytes"] += sz
+            if sz == 0:
+                empty_files.append({"path": rel, "bytes": sz})
+            elif sz > 65536:
+                large_files.append({"path": rel, "bytes": sz})
+    cat_list = sorted(
+        [{"category": k, "count": v["count"], "bytes": v["bytes"]} for k, v in categories.items()],
+        key=lambda x: -x["count"],
+    )
+    return {
+        "total_files": total_files,
+        "total_bytes": total_bytes,
+        "categories": cat_list,
+        "empty_files": empty_files[:50],
+        "large_files": large_files[:50],
+        "backup_count": len(backup_files),
+        "backup_bytes": sum(b["bytes"] for b in backup_files),
+        "backup_files": backup_files[:50],
+    }
+
+
+def memory_cleanup(actor: str = "admin") -> dict:
+    """POST /api/v2/memory/cleanup：清理 /runtime/memory 下的 *.bak-admin* 冗余备份文件。"""
+    root_real = os.path.realpath(MEMORY_ROOT)
+    removed = 0
+    freed = 0
+    for dirpath, dirnames, filenames in os.walk(root_real):
+        dirnames[:] = [d for d in dirnames if d not in (".git", "__pycache__")]
+        for fn in filenames:
+            if ".bak-admin" not in fn:
+                continue
+            full = os.path.join(dirpath, fn)
+            try:
+                sz = os.path.getsize(full)
+                os.unlink(full)
+                removed += 1
+                freed += sz
+            except OSError:
+                pass
+    return {"removed": removed, "freed_bytes": freed, "actor": actor}
+
+
+def doctor_check(domain: Callable[..., Any], rpc: Callable[..., Any]) -> dict:
+    """GET /api/v2/doctor：7 项核心全链路快速体检。"""
+    checks: list[dict] = []
+
+    # 1. CosmoBot RPC
+    t0 = time.monotonic()
+    try:
+        r = rpc("health") if callable(rpc) else None
+        ms = round((time.monotonic() - t0) * 1000, 1)
+        ok = bool(r is not None)
+        checks.append({"id": "cosmobot_rpc", "name": "CosmoBot RPC (38765)", "ok": ok, "level": "ok" if ok else "bad",
+                       "detail": f"响应 {ms} ms" if ok else "RPC 无响应"})
+    except Exception as exc:
+        checks.append({"id": "cosmobot_rpc", "name": "CosmoBot RPC (38765)", "ok": False, "level": "bad", "detail": str(exc)[:120]})
+
+    # 2. fm-domain & /humanlike
+    try:
+        from urllib.request import urlopen
+        t1 = time.monotonic()
+        with urlopen("http://fm-domain:8077/humanlike", timeout=2.5) as resp:
+            hl = json.loads(resp.read().decode("utf-8"))
+        ms1 = round((time.monotonic() - t1) * 1000, 1)
+        sc_cnt = len(hl.get("scopes") or []) if isinstance(hl, dict) else 0
+        checks.append({"id": "fm_domain", "name": "FM-Domain 与拟人接口", "ok": True, "level": "ok",
+                       "detail": f"正常 ({ms1} ms · 已开启拟人 {sc_cnt} 会话)"})
+    except Exception as exc:
+        checks.append({"id": "fm_domain", "name": "FM-Domain 与拟人接口", "ok": False, "level": "bad", "detail": str(exc)[:120]})
+
+    # 3. SQLite 聊天库
+    try:
+        cnt = _query("SELECT COUNT(*) n FROM chat_log")[0]["n"]
+        checks.append({"id": "chat_db", "name": "聊天记录库 (cosmobot.sqlite3)", "ok": True, "level": "ok",
+                       "detail": f"可读 · 共 {cnt:,} 条历史消息"})
+    except Exception as exc:
+        checks.append({"id": "chat_db", "name": "聊天记录库 (cosmobot.sqlite3)", "ok": False, "level": "bad", "detail": str(exc)[:120]})
+
+    # 4. 媒体图片缓存
+    media_dir = os.path.join(RUNTIME, "media-cache")
+    try:
+        mc = _query("SELECT COUNT(*) n FROM media_files")[0]["n"]
+        dir_ok = os.path.isdir(media_dir)
+        checks.append({"id": "media_cache", "name": "历史图片媒体库", "ok": dir_ok, "level": "ok" if dir_ok else "warn",
+                       "detail": f"索引 {mc:,} 条 · media-cache {'就绪' if dir_ok else '目录缺失'}"})
+    except Exception as exc:
+        checks.append({"id": "media_cache", "name": "历史图片媒体库", "ok": False, "level": "warn", "detail": str(exc)[:120]})
+
+    # 5. 记忆目录
+    try:
+        mh = memory_health()
+        checks.append({"id": "memory_dir", "name": "记忆与人设目录 (/runtime/memory)", "ok": True, "level": "ok",
+                       "detail": f"{mh['total_files']} 个文件 · 冗余备份 {mh['backup_count']} 个"})
+    except Exception as exc:
+        checks.append({"id": "memory_dir", "name": "记忆与人设目录 (/runtime/memory)", "ok": False, "level": "warn", "detail": str(exc)[:120]})
+
+    # 6. config.toml
+    parsed, err = _config_parsed()
+    checks.append({"id": "config_toml", "name": "核心配置 (config.toml)", "ok": parsed is not None, "level": "ok" if parsed is not None else "bad",
+                   "detail": "TOML 解析通过" if parsed is not None else (err or "解析失败")})
+
+    # 7. 群备注别名文件
+    aliases = _load_group_aliases()
+    checks.append({"id": "group_aliases", "name": "群备注名与持久化数据 (/data)", "ok": os.path.isdir("/data"), "level": "ok",
+                   "detail": f"已配置 {len(aliases)} 个自定义群名"})
+
+    passed = sum(1 for c in checks if c["ok"])
+    return {"passed": passed, "total": len(checks), "all_ok": passed == len(checks), "checks": checks}
+
+
+def plugins_get() -> dict:
+    plugins_data: dict = {
+        "casual_punct_tune": False, "casual_max_chars": 30,
+        "motif_dedupe": True, "opener_suppress": True,
+        "upstream_error_mask": True, "short_reply_bias": True,
+        "allow_admin_tools": False, "strict_owner_auth": True,
+        "guardrails_enabled": True, "smart_flash_route": True,
+        "judge_low_route": True, "casual_low_route": False,
+        "casual_light_tools": False, "chat_singleflight": True,
+        "memory_rag_enabled": True,
+    }
+    stats_data: dict = {}
+    active_model = ""
+    traces: list = []
+    ok = False
+    err = ""
+    try:
+        from urllib.request import urlopen
+        with urlopen("http://172.20.0.1:18788/health", timeout=2.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("plugins"), dict):
+            plugins_data.update(data["plugins"])
+            stats_data = data.get("plugin_stats") or {}
+            active_model = str(data.get("active_model") or "")
+            ok = True
+        try:
+            with urlopen("http://172.20.0.1:18788/traces?limit=15", timeout=2.0) as tresp:
+                tdata = json.loads(tresp.read().decode("utf-8"))
+            if isinstance(tdata, dict) and isinstance(tdata.get("traces"), list):
+                traces = tdata["traces"]
+        except Exception:
+            pass
+    except Exception as exc:
+        err = str(exc)
+    out = {"ok": ok, "source": "fm-agy-bridge", "plugins": plugins_data, "stats": stats_data, "active_model": active_model, "traces": traces}
+    if err:
+        out["error"] = err
+    return out
+
+
+def plugins_set(payload: dict) -> dict:
+    from urllib.request import Request, urlopen
+    req = Request(
+        "http://172.20.0.1:18788/plugins",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urlopen(req, timeout=2.5) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def memory_sleep(actor: str = "admin") -> dict:
+    """整理长期记忆文件：去重连续重复行、压缩多余空行、清理 7 天前冗余备份并写 sleep-log.md。"""
+    root_real = os.path.realpath(MEMORY_ROOT)
+    cleaned_files = 0
+    lines_saved = 0
+    removed_baks = 0
+    cutoff = time.time() - 7 * 86400
+
+    for sub in ("qq/sender", "qq/chat", "qq/humanlike"):
+        sub_dir = os.path.join(root_real, sub)
+        if not os.path.isdir(sub_dir):
+            continue
+        for dirpath, _, filenames in os.walk(sub_dir):
+            for fn in filenames:
+                full = os.path.join(dirpath, fn)
+                if ".bak-admin" in fn:
+                    try:
+                        if os.path.getmtime(full) < cutoff:
+                            os.unlink(full)
+                            removed_baks += 1
+                    except OSError:
+                        pass
+                    continue
+                if not fn.endswith(".md"):
+                    continue
+                try:
+                    with open(full, "r", encoding="utf-8") as h:
+                        orig = h.read()
+                except Exception:
+                    continue
+                out_lines: list[str] = []
+                prev_nonempty = None
+                blank_run = 0
+                for raw in orig.splitlines():
+                    line = raw.rstrip()
+                    if not line:
+                        blank_run += 1
+                        if blank_run <= 1:
+                            out_lines.append("")
+                        continue
+                    blank_run = 0
+                    if line == prev_nonempty:
+                        continue
+                    prev_nonempty = line
+                    out_lines.append(line)
+                new_text = "\n".join(out_lines).strip() + ("\n" if out_lines else "")
+                if new_text != orig:
+                    diff = max(0, len(orig.splitlines()) - len(new_text.splitlines()))
+                    lines_saved += diff
+                    cleaned_files += 1
+                    tmp = full + ".tmp-sleep-" + secrets.token_hex(3)
+                    with open(tmp, "w", encoding="utf-8", newline="") as h:
+                        h.write(new_text)
+                    os.replace(tmp, full)
+
+    log_path = os.path.join(root_real, "self", "sleep-log.md")
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    entry = f"- `{stamp}` ({actor})：整理 {cleaned_files} 个记忆文件，精简 {lines_saved} 行重复/空行，清理旧备份 {removed_baks} 个\n"
+    try:
+        with open(log_path, "a", encoding="utf-8") as h:
+            h.write(entry)
+    except OSError:
+        pass
+    return {"cleaned_files": cleaned_files, "lines_saved": lines_saved, "removed_baks": removed_baks, "at": stamp}
+
+
 # ── C. 模型：GET /api/v2/models · POST /api/v2/models/switch ───────────
 def _mask_api_key(value: object) -> str:
     text = str(value or "")
@@ -2977,7 +3407,7 @@ def selftest_internal(domain: Callable[..., Any] | None, rpc: Callable[..., Any]
         run("domain:/groups", domain_groups)
 
         def domain_capability() -> dict:
-            result = domain("/group-capability", urlencode({"group_id": "216063968"}))
+            result = domain("/group-capability", urlencode({"group_id": "20001"}))
             if not isinstance(result, dict) or not result.get("ok"):
                 raise RuntimeError(str(result.get("error") or "domain /group-capability 失败"))
             data = result.get("data") if isinstance(result.get("data"), dict) else {}
@@ -3106,7 +3536,7 @@ def _mask_secret_values(value):
         for key, item in value.items():
             if isinstance(item, (dict, list)):
                 out[key] = _mask_secret_values(item)
-            elif isinstance(item, str) and any(hint in str(key).lower() for hint in ("api_key", "apikey", "token", "secret", "password")):
+            elif isinstance(item, str) and not any(safe in str(key).lower() for safe in ("ktokens", "max_tokens", "token_limit", "compaction_threshold")) and any(hint in str(key).lower() for hint in ("api_key", "apikey", "token", "secret", "password")):
                 out[key] = "***masked***"
             else:
                 out[key] = item

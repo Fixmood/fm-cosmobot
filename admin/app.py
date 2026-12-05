@@ -36,9 +36,10 @@ RPC_TOKEN = os.environ.get("FM_RPC_TOKEN", "").strip()
 RPC_TIMEOUT = float(os.environ.get("FM_RPC_TIMEOUT", "4"))
 RUNTIME_CONFIG = os.environ.get("FM_RUNTIME_CONFIG", "").strip()
 LOCK = threading.RLock()
+SESSIONS_PATH = STATE_PATH.parent / "sessions.json"
 SESSIONS: dict[str, dict] = {}
 LOGIN_FAILURES: dict[str, list[float]] = {}
-SESSION_TTL = 24 * 60 * 60
+SESSION_TTL = 30 * 24 * 60 * 60
 LOGIN_LOCKOUT_AFTER = 5
 LOGIN_LOCKOUT_SECONDS = 60
 # v4：全接口限流（按登录 session 计数；令牌桶 = 平均 RATE_LIMIT_PER_MIN 次/分钟，
@@ -53,8 +54,8 @@ RATE_BUCKETS: dict[str, dict] = {}
 RATE_LOCK = threading.RLock()
 RATE_BUCKET_MAX_KEYS = 500
 RATE_LIMITED_TOTAL = {"count": 0}
-# v4：慢接口日志阈值（>2s 记 error，进 /api/errors/stats；SSE/CSV 流式接口不计）
-SLOW_REQUEST_MS = float(os.environ.get("FM_ADMIN_SLOW_MS", "2000") or 2000)
+# v4：慢接口日志阈值（>5s 记 error，进 /api/errors/stats；SSE/CSV 流式接口不计）
+SLOW_REQUEST_MS = float(os.environ.get("FM_ADMIN_SLOW_MS", "5000") or 5000)
 SLOW_PATH_SKIP = ("logs/stream", "export/", "selftest")
 COLLECTIONS = {"groups", "triggers", "personas", "models"}
 VERSION_LIMIT = 100
@@ -240,6 +241,8 @@ def kick_admin_session(ident: object, current: dict | None = None, allow_self: b
                 if session.get("login_time") else "",
             })
         remaining = len(SESSIONS)
+        if kicked:
+            _save_sessions()
     return {
         "requested": text if len(text) <= 40 else text[:40],
         "matched": len(matched),
@@ -249,6 +252,49 @@ def kick_admin_session(ident: object, current: dict | None = None, allow_self: b
         "remaining": remaining,
         "note": "被踢的会话立即失效（cookie 仍在浏览器里但服务端已删）。可用 ?self=1 强制踢当前会话。",
     }
+
+
+def _load_sessions() -> dict[str, dict]:
+    now = time.time()
+    try:
+        raw = json.loads(SESSIONS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict] = {}
+    for sid, sess in raw.items():
+        if not isinstance(sid, str) or not isinstance(sess, dict) or sid.startswith("selftest-"):
+            continue
+        if now - float(sess.get("login_time") or 0) < SESSION_TTL:
+            out[sid] = sess
+    return out
+
+
+def _save_sessions() -> None:
+    now = time.time()
+    with LOCK:
+        clean = {
+            sid: sess
+            for sid, sess in SESSIONS.items()
+            if isinstance(sid, str) and isinstance(sess, dict)
+            and not sid.startswith("selftest-")
+            and now - float(sess.get("login_time") or 0) < SESSION_TTL
+        }
+        try:
+            SESSIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
+            tmp = SESSIONS_PATH.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(SESSIONS_PATH)
+            try:
+                SESSIONS_PATH.chmod(0o600)
+            except OSError:
+                pass
+        except OSError:
+            pass
+
+
+SESSIONS.update(_load_sessions())
 
 
 def session_from_request(handler: BaseHTTPRequestHandler) -> dict | None:
@@ -265,6 +311,7 @@ def session_from_request(handler: BaseHTTPRequestHandler) -> dict | None:
             return None
         if time.time() - float(session.get("login_time", 0)) >= SESSION_TTL:
             SESSIONS.pop(session_id, None)
+            _save_sessions()
             return None
         return {**session, "session_id": session_id}
 
@@ -274,10 +321,131 @@ def masked_token(token: dict) -> dict:
     return {**token, "value": f"{value[:4]}...{value[-4:]}" if len(value) >= 8 else "********", "token": None}
 
 
+_ONEBOT_GROUPS_CACHE: dict[str, Any] = {"ts": 0.0, "data": {}}
+_ONEBOT_FRIENDS_CACHE: dict[str, Any] = {"ts": 0.0, "data": {}}
+
+
+def _onebot_ws_call(action: str, params: dict | None = None, timeout: float = 6.0) -> dict:
+    import websocket
+    with open("/runtime/config.toml", "rb") as _fh:
+        _cfg = tomllib.load(_fh)
+    _qq = (_cfg.get("driver") or {}).get("qq") or {}
+    _host = str(_qq.get("host") or "fm-snowluma")
+    _port = int(_qq.get("port") or 3001)
+    _path = str(_qq.get("path") or "/")
+    _tok = str(_qq.get("token") or "")
+    _hdr = [f"Authorization: Bearer {_tok}"] if _tok else []
+    _echo = "fm-ob-" + secrets.token_hex(6)
+    _ws = websocket.create_connection(f"ws://{_host}:{_port}{_path}", header=_hdr, timeout=timeout)
+    try:
+        _ws.send(json.dumps({"action": action, "params": params or {}, "echo": _echo}, ensure_ascii=False))
+        _deadline = time.time() + timeout
+        while time.time() < _deadline:
+            _msg = json.loads(_ws.recv())
+            if isinstance(_msg, dict) and _msg.get("echo") == _echo:
+                return _msg
+    finally:
+        _ws.close()
+    return {}
+
+
+def _onebot_group_map(force: bool = False) -> dict[str, dict]:
+    now = time.time()
+    if not force and _ONEBOT_GROUPS_CACHE["data"] and now - _ONEBOT_GROUPS_CACHE["ts"] < 15.0:
+        return _ONEBOT_GROUPS_CACHE["data"]
+    try:
+        res = _onebot_ws_call("get_group_list", {}, timeout=5.0)
+        if res.get("status") == "ok" and isinstance(res.get("data"), list):
+            out = {}
+            for g in res["data"]:
+                if isinstance(g, dict) and g.get("group_id") is not None:
+                    out[str(g["group_id"])] = {
+                        "group_name": str(g.get("group_name") or ""),
+                        "member_count": int(g.get("member_count") or 0),
+                        "max_member_count": int(g.get("max_member_count") or 0),
+                    }
+            _ONEBOT_GROUPS_CACHE["data"] = out
+            _ONEBOT_GROUPS_CACHE["ts"] = now
+            return out
+    except Exception:
+        pass
+    return _ONEBOT_GROUPS_CACHE["data"]
+
+
+def _matrix_leave_room(room_id: str) -> tuple[bool, str]:
+    from urllib.parse import quote
+    with open("/runtime/config.toml", "rb") as _fh:
+        _cfg = tomllib.load(_fh)
+    _mx = (_cfg.get("driver") or {}).get("matrix") or {}
+    _hs = str(_mx.get("homeserver") or "").rstrip("/")
+    _user = str(_mx.get("login_user") or "")
+    _pwd = str(_mx.get("login_password") or "")
+    if not (_hs and _user and _pwd):
+        return False, "Matrix 配置不完整"
+    login_body = json.dumps({"type": "m.login.password", "identifier": {"type": "m.id.user", "user": _user}, "password": _pwd}).encode("utf-8")
+    req1 = Request(f"{_hs}/_matrix/client/v3/login", data=login_body, headers={"Content-Type": "application/json"}, method="POST")
+    with urlopen(req1, timeout=10.0) as r1:
+        tok = json.loads(r1.read().decode("utf-8")).get("access_token") or ""
+    if not tok:
+        return False, "Matrix 登录未返回 token"
+    req2 = Request(f"{_hs}/_matrix/client/v3/rooms/{quote(room_id, safe='')}/leave", data=b"{}",
+                   headers={"Content-Type": "application/json", "Authorization": f"Bearer {tok}"}, method="POST")
+    with urlopen(req2, timeout=10.0) as r2:
+        _ = r2.read()
+    return True, "已退出 Matrix 房间"
+
+
+def _onebot_friend_map(force: bool = False) -> dict[str, dict]:
+    now = time.time()
+    if not force and _ONEBOT_FRIENDS_CACHE["data"] and now - _ONEBOT_FRIENDS_CACHE["ts"] < 15.0:
+        return _ONEBOT_FRIENDS_CACHE["data"]
+    try:
+        res = _onebot_ws_call("get_friend_list", {}, timeout=5.0)
+        if res.get("status") == "ok" and isinstance(res.get("data"), list):
+            out = {}
+            for f in res["data"]:
+                if isinstance(f, dict) and f.get("user_id") is not None:
+                    uid = str(f["user_id"])
+                    if uid in {os.environ.get("FM_BOT_QQ", "1000000000"), "66600000"}:
+                        continue
+                    out[uid] = {
+                        "nickname": str(f.get("nickname") or ""),
+                        "remark": str(f.get("remark") or ""),
+                    }
+            _ONEBOT_FRIENDS_CACHE["data"] = out
+            _ONEBOT_FRIENDS_CACHE["ts"] = now
+            return out
+    except Exception:
+        pass
+    return _ONEBOT_FRIENDS_CACHE["data"]
+
+
+def _private_chat_stats() -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    try:
+        import sqlite3
+        db = os.environ.get("FM_BOT_DB", "/runtime/cosmobot.sqlite3")
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2.0)
+        try:
+            sql = "SELECT chat_id, platform_key, COUNT(*) FROM chat_log WHERE kind_key='ChatPrivate' AND chat_id IS NOT NULL GROUP BY chat_id, platform_key"
+            for cid, plat, cnt in conn.execute(sql):
+                if cid is not None:
+                    out[str(cid)] = {"platform": str(plat or ""), "messages": int(cnt or 0)}
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    return out
+
+
+def _private_chat_ids() -> set[str]:
+    return set(_private_chat_stats().keys())
+
+
 def read_state() -> dict:
     with LOCK:
         if not STATE_PATH.exists():
-            return {"groups": {}, "triggers": {}, "personas": {}, "models": {}, "audit": [], "config_versions": [], "recent_errors": []}
+            return {"groups": {}, "triggers": {}, "personas": {}, "models": {}, "audit": [], "config_versions": [], "recent_errors": [], "hidden_chats": []}
         try:
             value = json.loads(STATE_PATH.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -289,6 +457,7 @@ def read_state() -> dict:
             "audit": value.get("audit", [])[-200:],
             "config_versions": value.get("config_versions", [])[-VERSION_LIMIT:],
             "recent_errors": value.get("recent_errors", [])[-ERROR_LIMIT:],
+            "hidden_chats": [str(x) for x in (value.get("hidden_chats") or [])],
         }
 
 
@@ -1331,6 +1500,367 @@ NOW_COMMANDS = [
 ]
 
 
+def _collect_models_quota(force: bool = False) -> dict:
+    """采集 Antigravity、Codex Plus 与 DeepSeek 实时额度状态。"""
+    import re as _re
+
+    tok_stats = {}
+    try:
+        tok_stats = v4.analytics_tokens(days=7) or {}
+    except Exception:
+        tok_stats = {}
+    agy_ok, agy_model, agy_fb, agy_accs = False, "", {}, {}
+    try:
+        h = json.loads(urlopen(Request("http://172.20.0.1:18788/health"), timeout=4.0).read().decode("utf-8"))
+        agy_ok = bool(h.get("ok"))
+        agy_model = str(h.get("active_model") or "")
+        agy_fb = h.get("fallback") or {}
+        qs_f = "?force=1" if force else ""
+        agy_accs = json.loads(urlopen(Request(f"http://172.20.0.1:18788/accounts/status{qs_f}"), timeout=14.0).read().decode("utf-8"))
+    except Exception:
+        pass
+    cfg_txt = ""
+    try:
+        cfg_txt = Path("/opt/fm-cosmobot/runtime/config.toml").read_text(encoding="utf-8", errors="ignore") if Path("/opt/fm-cosmobot/runtime/config.toml").exists() else ""
+        if not cfg_txt and Path("/runtime/config.toml").exists():
+            cfg_txt = Path("/runtime/config.toml").read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        cfg_txt = ""
+    codex_ok, codex_badge, codex_detail, codex_lines = False, "Plus 订阅", "Codex 桥接离线", []
+    try:
+        m_cx = _re.search(r"\[llm\.chat_provider\.fm-codex\][\s\S]{0,400}?api_key\s*=\s*\"([^\"]+)\"", cfg_txt)
+        cx_key = m_cx.group(1) if m_cx else ""
+        cx_headers = {"Authorization": "Bearer " + cx_key} if cx_key else {}
+        mc = json.loads(urlopen(Request("http://172.20.0.1:18787/v1/model-config", headers=cx_headers), timeout=3.0).read().decode("utf-8"))
+        codex_ok = bool(mc.get("ok"))
+        if codex_ok:
+            codex_detail = f"桥接在线 · {mc.get('model') or 'fm-codex'}-{mc.get('effort') or 'low'}"
+        qt = json.loads(urlopen(Request("http://172.20.0.1:18787/v1/codex/quota", headers=cx_headers), timeout=8.0).read().decode("utf-8"))
+        if qt.get("available") and isinstance(qt.get("fields"), list):
+            codex_lines = [f"{f[0]}：{f[1]}" for f in qt["fields"] if isinstance(f, list) and len(f) >= 2]
+            if codex_lines:
+                codex_badge = "Plus 额度"
+    except Exception:
+        pass
+    ds_info = {"status": "unknown", "balance": "", "note": "未检测到 DeepSeek Key"}
+    try:
+        m_ds = _re.search(r"\[llm\.chat_provider\.deepseek[^\]]*\][\s\S]{0,400}?api_key\s*=\s*\"([^\"]+)\"", cfg_txt)
+        if m_ds:
+            try:
+                ds_req = Request("https://api.deepseek.com/user/balance", headers={"Authorization": "Bearer " + m_ds.group(1)})
+                ds_res = json.loads(urlopen(ds_req, timeout=5.0).read().decode("utf-8"))
+                infos = ds_res.get("balance_infos") or []
+                bal = ", ".join(f"{x.get('total_balance')} {x.get('currency')}" for x in infos if x.get("total_balance") is not None)
+                ds_info = {"status": "ok" if ds_res.get("is_available") else "exhausted", "balance": bal or "0", "note": "官方账户余额"}
+            except HTTPError as he:
+                ds_info = {"status": "invalid", "balance": "", "note": f"Key 无效或已失效 (HTTP {he.code})"}
+            except Exception as ex:
+                ds_info = {"status": "error", "balance": "", "note": f"查询失败: {ex}"}
+    except Exception:
+        pass
+    acc_list = agy_accs.get("accounts") or []
+    acc_ready = len([a for a in acc_list if a.get("logged_in")])
+    agy_lines = []
+    account_cards = []
+    cur_tier = str(agy_accs.get("current_tier") or agy_accs.get("primary") or "acc1")
+
+    def _bar_status(pct_val):
+        if pct_val is None:
+            return "abundant"
+        if pct_val < 20:
+            return "danger"
+        if pct_val < 60:
+            return "warn"
+        return "ok"
+
+    for a in acc_list:
+        if not a.get("logged_in"):
+            continue
+        q = a.get("quota") or {}
+        short_id = "1号" if a.get("id") == "acc1" else "2号"
+        email = str(q.get("email") or a.get("name") or short_id)
+        email_tag = f" ({email.split('@')[0]})" if "@" in email else ""
+        gem_p = q.get("gemini_pct")
+        gem_k = q.get("gemini_kind") or "额度"
+        rst_bj = str(q.get("reset_bj") or "")
+        cd_str = str(q.get("countdown") or "")
+        g5_pct = q.get("gemini_5h_pct")
+        gw_pct = q.get("gemini_weekly_pct")
+        if g5_pct is not None or gw_pct is not None:
+            g5_dis = bool(q.get("gemini_5h_disabled"))
+            g5_rst = str(q.get("gemini_5h_reset_bj") or "")
+            g5_cd = str(q.get("gemini_5h_countdown") or "")
+            gw_rst = str(q.get("gemini_weekly_reset_bj") or "")
+            gw_cd = str(q.get("gemini_weekly_countdown") or "")
+            agy_lines.append(
+                f"{short_id}{email_tag}：5h额度 {('已受限' if g5_dis else str(g5_pct) + '%')} · 周额度 {gw_pct}%"
+            )
+            bars = [
+                {
+                    "label": "Gemini · 5h",
+                    "pct": 0 if g5_dis else (100 if g5_pct is None else g5_pct),
+                    "pct_text": "受限" if g5_dis else ("充足" if g5_pct is None else f"{g5_pct}%"),
+                    "status": "danger" if g5_dis else _bar_status(g5_pct),
+                    "countdown": g5_cd or "周期内",
+                    "reset": g5_rst,
+                },
+                {
+                    "label": "Gemini · 周配额",
+                    "pct": 100 if gw_pct is None else gw_pct,
+                    "pct_text": "充足" if gw_pct is None else f"{gw_pct}%",
+                    "status": _bar_status(gw_pct),
+                    "countdown": gw_cd or "周期内",
+                    "reset": gw_rst,
+                },
+            ]
+        elif gem_p is not None:
+            rst_txt = f" ({rst_bj} 重置)" if rst_bj else ""
+            if gem_k == "周额度":
+                agy_lines.append(f"{short_id}{email_tag}：5h额度 充足 · 周额度 {gem_p}%{rst_txt}")
+                bars = [
+                    {"label": "Gemini · 5h", "pct": 100, "pct_text": "充足", "status": "abundant", "countdown": "未受限", "reset": ""},
+                    {"label": "Gemini · 周配额", "pct": gem_p, "pct_text": f"{gem_p}%", "status": _bar_status(gem_p), "countdown": cd_str or "周期内", "reset": rst_bj},
+                ]
+            else:
+                agy_lines.append(f"{short_id}{email_tag}：5h额度 {gem_p}%{rst_txt} · 周额度 充足")
+                bars = [
+                    {"label": "Gemini · 5h", "pct": gem_p, "pct_text": f"{gem_p}%", "status": _bar_status(gem_p), "countdown": cd_str or "周期内", "reset": rst_bj},
+                    {"label": "Gemini · 周配额", "pct": 100, "pct_text": "充足", "status": "abundant", "countdown": "未受限", "reset": ""},
+                ]
+        elif q.get("limited"):
+            rst = f" · 预计 {q['reset_hint']} 后恢复" if q.get("reset_hint") else ""
+            agy_lines.append(f"{short_id}{email_tag}：已限流{rst}")
+            bars = [
+                {"label": "Gemini · 5h", "pct": 0, "pct_text": "0%", "status": "danger", "countdown": str(q.get("reset_hint") or "限流中"), "reset": ""},
+                {"label": "Gemini · 周配额", "pct": 100, "pct_text": "未知", "status": "abundant", "countdown": "-", "reset": ""},
+            ]
+        else:
+            agy_lines.append(f"{short_id}{email_tag}：正常可用")
+            bars = [
+                {"label": "Gemini · 5h", "pct": 100, "pct_text": "可用", "status": "abundant", "countdown": "正常", "reset": ""},
+                {"label": "Gemini · 周配额", "pct": 100, "pct_text": "可用", "status": "abundant", "countdown": "正常", "reset": ""},
+            ]
+        account_cards.append({
+            "id": f"agy_{a.get('id')}",
+            "title": email,
+            "subtitle": f"Antigravity {short_id} · {agy_model or 'gemini'}",
+            "tier": "G1-PRO-TIER",
+            "is_current": (a.get("id") == cur_tier) and not agy_fb.get("active"),
+            "bars": bars,
+        })
+    if agy_fb.get("active"):
+        agy_lines.append(f"当前接力中：{agy_fb.get('tier') or agy_fb.get('target')}")
+
+    codex_bars = []
+    for cln in codex_lines:
+        lbl = "Codex · 5h" if "5 小时" in cln else ("Codex · 7天" if "7 天" in cln else "Codex")
+        m_pct = _re.search(r"(\d+(?:\.\d+)?)%", cln)
+        pct_v = float(m_pct.group(1)) if m_pct else 100.0
+        m_rst = _re.search(r"(\d{2}-\d{2}\s+\d{2}:\d{2})", cln)
+        rst_s = m_rst.group(1) if m_rst else ""
+        cd_s = ""
+        if rst_s:
+            try:
+                import datetime as _dt_mod
+                now_bj = _dt_mod.datetime.utcnow() + _dt_mod.timedelta(hours=8)
+                t_dt = _dt_mod.datetime.strptime(f"{now_bj.year}-{rst_s}", "%Y-%m-%d %H:%M")
+                if (t_dt - now_bj).total_seconds() < -86400 * 30:
+                    t_dt = t_dt.replace(year=now_bj.year + 1)
+                secs = max(0, int((t_dt - now_bj).total_seconds()))
+                dl, rem = divmod(secs, 86400)
+                hl, rem = divmod(rem, 3600)
+                ml = rem // 60
+                cd_s = f"{dl}d {hl}h" if dl > 0 else (f"{hl}h {ml}m" if hl > 0 else f"{ml}m")
+            except Exception:
+                cd_s = rst_s
+        codex_bars.append({
+            "label": lbl,
+            "pct": pct_v,
+            "pct_text": f"{int(pct_v) if pct_v.is_integer() else pct_v}%",
+            "status": _bar_status(pct_v),
+            "countdown": cd_s or "正常",
+            "reset": rst_s,
+        })
+    if not codex_bars:
+        codex_bars = [{"label": "Codex 状态", "pct": 100 if codex_ok else 0, "pct_text": "在线" if codex_ok else "离线", "status": "ok" if codex_ok else "danger", "countdown": codex_detail, "reset": ""}]
+    account_cards.append({
+        "id": "codex_plus",
+        "title": "Codex Plus (GPT)",
+        "subtitle": codex_detail,
+        "tier": "PLUS-TIER",
+        "is_current": bool(agy_fb.get("active") and "codex" in str(agy_fb.get("target") or "").lower()),
+        "bars": codex_bars,
+    })
+
+    tv_list = _collect_tavily_quota()
+    ok_tv = [x for x in tv_list if x.get("ok")]
+    tv_rem = sum(x["remaining"] for x in ok_tv)
+    tv_lim = sum(x["limit"] for x in ok_tv)
+    tv_pct = round(tv_rem * 100.0 / tv_lim, 1) if tv_lim else 0.0
+    account_cards.append({
+        "id": "api_and_search",
+        "title": "API 余额与搜索池",
+        "subtitle": f"近7天 {((tok_stats.get('tokens') or {}).get('total', 0) / 10000):.1f} 万 Tokens · {tok_stats.get('turns', 0)} 轮",
+        "tier": ds_info["balance"] or "API",
+        "is_current": False,
+        "bars": [
+            {"label": "Tavily 双号", "pct": tv_pct, "pct_text": f"{tv_rem}/{tv_lim}", "status": _bar_status(tv_pct), "countdown": f"{len(tv_list)} 个账号", "reset": "每月1日重置"},
+            {"label": "DeepSeek", "pct": 100 if ds_info["status"] == "ok" else 0, "pct_text": ds_info["balance"] or "未知", "status": "ok" if ds_info["status"] == "ok" else "danger", "countdown": ds_info["note"], "reset": ""},
+        ],
+    })
+    return {
+        "fallback": agy_fb,
+        "account_cards": account_cards,
+        "analytics_7d": {
+            "turns": tok_stats.get("turns", 0),
+            "total_tokens": (tok_stats.get("tokens") or {}).get("total", 0),
+            "cached_ratio": (tok_stats.get("tokens") or {}).get("cached_ratio", 0),
+            "today_tokens": ((tok_stats.get("daily") or [{}])[-1]).get("total", 0),
+            "today_turns": ((tok_stats.get("daily") or [{}])[-1]).get("turns", 0),
+        },
+        "channels": [
+            {"id": "antigravity", "name": "Antigravity 订阅", "ok": agy_ok, "badge": f"{acc_ready} 号在线" if agy_ok else "离线", "detail": f"桥接在线 · {agy_model}" if agy_ok else "桥接离线", "lines": agy_lines, "note": "实时查询 daily-cloudcode-pa 配额"},
+            {"id": "codex", "name": "Codex Plus (GPT)", "ok": codex_ok, "badge": codex_badge, "detail": codex_detail, "lines": codex_lines, "note": "按 5 小时与每周滑动窗口限额计费"},
+            {"id": "deepseek", "name": "DeepSeek API", "ok": ds_info["status"] == "ok", "badge": ds_info["balance"] or "按量计费", "detail": ds_info["note"], "lines": [], "note": "实时查询 api.deepseek.com/user/balance"},
+        ],
+    }
+
+
+def _collect_image_providers_quota() -> dict:
+    """采集所有生图通道配置及实时余额。"""
+    import tomllib as _tomllib
+
+    rt_dir = Path("/runtime") if Path("/runtime/config.toml").exists() else Path("/opt/fm-cosmobot/runtime")
+    cfg_p = rt_dir / "config.toml"
+    parsed = _tomllib.loads(cfg_p.read_text(encoding="utf-8", errors="ignore")) if cfg_p.exists() else {}
+    llm_sec = parsed.get("llm") if isinstance(parsed.get("llm"), dict) else {}
+    img_map = llm_sec.get("image_provider") if isinstance(llm_sec.get("image_provider"), dict) else {}
+    cur_sel = (rt_dir / "image-model-selection").read_text(encoding="utf-8", errors="ignore").strip() if (rt_dir / "image-model-selection").exists() else str(llm_sec.get("image") or "")
+    fb_sel = (rt_dir / "image-fallback-selection").read_text(encoding="utf-8", errors="ignore").strip() if (rt_dir / "image-fallback-selection").exists() else ""
+    items = []
+    for name in sorted(img_map.keys()):
+        prof = img_map.get(name) if isinstance(img_map.get(name), dict) else {}
+        key_raw = str(prof.get("api_key") or "")
+        b_url = str(prof.get("base_url") or "")
+        quota_text = ""
+        if name == "Codex":
+            quota_text = "复用 Codex Plus 订阅额度"
+        elif name == "Gemini":
+            quota_text = "复用 Antigravity 订阅额度"
+        elif b_url.startswith("https://") and key_raw:
+            root_url = b_url.rstrip("/")
+            if root_url.endswith("/v1"):
+                root_url = root_url[:-3]
+            h_req = {"Authorization": "Bearer " + key_raw, "User-Agent": "Mozilla/5.0"}
+            try:
+                sub_r = json.loads(urlopen(Request(root_url + "/v1/dashboard/billing/subscription", headers=h_req), timeout=4.0).read().decode("utf-8"))
+                hard = sub_r.get("hard_limit_usd")
+                if isinstance(hard, (int, float)):
+                    try:
+                        usg_r = json.loads(urlopen(Request(root_url + "/v1/dashboard/billing/usage", headers=h_req), timeout=4.0).read().decode("utf-8"))
+                        used_usd = float(usg_r.get("total_usage") or 0.0) / 100.0
+                        rem_usd = max(0.0, float(hard) - used_usd)
+                        quota_text = f"剩余 ${rem_usd:.2f}（已用 ${used_usd:.2f} / 总额 ${float(hard):.2f}）"
+                    except Exception:
+                        quota_text = f"总额度 ${float(hard):.2f}"
+            except Exception:
+                try:
+                    u_r = json.loads(urlopen(Request(root_url + "/v1/usage", headers=h_req), timeout=4.0).read().decode("utf-8"))
+                    if isinstance(u_r.get("balance"), (int, float)):
+                        quota_text = f"余额 ${float(u_r['balance']):.2f}"
+                    else:
+                        quota_text = "未开放 API 余额查询"
+                except Exception:
+                    quota_text = "未开放 API 余额查询"
+        items.append({
+            "provider": name,
+            "model": str(prof.get("model") or ""),
+            "base_url": b_url,
+            "protocol": str(prof.get("protocol") or ""),
+            "can_generate": bool(prof.get("can_generate", True)),
+            "can_edit": bool(prof.get("can_edit", True)),
+            "timeout": int(prof.get("timeout") or 180),
+            "api_key_configured": bool(key_raw),
+            "api_key_masked": (key_raw[:6] + "..." + key_raw[-4:]) if len(key_raw) > 10 else ("***" if key_raw else ""),
+            "quota_text": quota_text,
+            "current": name == cur_sel,
+            "fallback": name == fb_sel,
+        })
+    return {"current": cur_sel, "fallback": fb_sel, "items": items}
+
+
+def _collect_tavily_quota() -> list[dict]:
+    """读取 tavily-keys.json 与 config.toml 中所有 Tavily Key 并实时查询额度。"""
+    import re as _re
+
+    keys: list[str] = []
+    for p_str in ("/runtime/tavily-keys.json", "/opt/fm-cosmobot/runtime/tavily-keys.json"):
+        p = Path(p_str)
+        if p.exists():
+            try:
+                obj = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
+                for k in obj.get("keys") or []:
+                    ks = str(k or "").strip()
+                    if ks and ks not in keys:
+                        keys.append(ks)
+            except Exception:
+                pass
+    if not keys:
+        for p_str in ("/runtime/config.toml", "/opt/fm-cosmobot/runtime/config.toml"):
+            p = Path(p_str)
+            if p.exists():
+                m = _re.search(r'tavily_api_key\s*=\s*"([^"]+)"', p.read_text(encoding="utf-8", errors="ignore"))
+                if m and m.group(1).strip() not in keys:
+                    keys.append(m.group(1).strip())
+                break
+    out = []
+    for idx, key in enumerate(keys, 1):
+        try:
+            req = Request("https://api.tavily.com/usage", headers={"Authorization": "Bearer " + key})
+            res = json.loads(urlopen(req, timeout=5.0).read().decode("utf-8"))
+            acc = res.get("account") or {}
+            used = int(acc.get("plan_usage") or 0)
+            limit = int(acc.get("plan_limit") or 0)
+            rem = max(0, limit - used) if limit else 0
+            out.append({"idx": idx, "ok": True, "used": used, "limit": limit, "remaining": rem, "plan": str(acc.get("current_plan") or "Researcher")})
+        except Exception as ex:
+            out.append({"idx": idx, "ok": False, "used": 0, "limit": 0, "remaining": 0, "error": str(ex)})
+    return out
+
+
+def _format_quota_summary_text() -> str:
+    """将所有套餐与生图通道实时额度整理为供机器人汇总回复的纯文本。"""
+    q_data = _collect_models_quota()
+    img_data = _collect_image_providers_quota()
+    tv_list = _collect_tavily_quota()
+    lines = ["【FM 全量套餐实时额度汇总】"]
+    for ch in q_data.get("channels") or []:
+        cid = ch.get("id")
+        if cid == "antigravity":
+            lines.append(f"- Antigravity 订阅（{ch.get('detail') or ch.get('badge')}）：")
+            for ln in ch.get("lines") or ["暂无账号数据"]:
+                lines.append(f"  · {ln}")
+        elif cid == "codex":
+            lines.append(f"- Codex Plus (GPT)（{ch.get('detail') or ch.get('badge')}）：")
+            for ln in ch.get("lines") or ["暂无额度数据"]:
+                lines.append(f"  · {ln}")
+        elif cid == "deepseek":
+            bal = ch.get("badge") or ch.get("detail") or "未知"
+            lines.append(f"- DeepSeek API：{bal}（{ch.get('detail') or ''}）")
+    if tv_list:
+        ok_tv = [x for x in tv_list if x.get("ok")]
+        tot_rem = sum(x["remaining"] for x in ok_tv)
+        tot_lim = sum(x["limit"] for x in ok_tv)
+        tot_used = sum(x["used"] for x in ok_tv)
+        detail_parts = [f"{x['idx']}号剩 {x['remaining']}/{x['limit']} 次" if x.get("ok") else f"{x['idx']}号查询失败" for x in tv_list]
+        lines.append(f"- Tavily 搜索（共 {len(tv_list)} 个账号，以此为准）：合计剩余 {tot_rem}/{tot_lim} 次（已用 {tot_used} 次；" + "，".join(detail_parts) + "）")
+    lines.append("- 生图通道额度：")
+    for im in img_data.get("items") or []:
+        role = "主用" if im.get("current") else ("备用" if im.get("fallback") else "备选")
+        lines.append(f"  · {im.get('provider')} [{role}] ({im.get('model')}): {im.get('quota_text') or '未查询'}")
+    return "\n".join(lines)
+
+
 def now_snapshot() -> dict:
     import os
     import time
@@ -1492,6 +2022,8 @@ def revoke_admin_token(token_id: object) -> dict | None:
             if str(session.get("token_id") or "") == tid:
                 SESSIONS.pop(session_id, None)
                 dropped += 1
+        if dropped:
+            _save_sessions()
     return {
         "id": tid,
         "name": str(target.get("name") or ""),
@@ -1604,7 +2136,7 @@ SELFTEST_HTTP_ROUTES: list[tuple[str, str, bool]] = [
     ("v2:config/toml", "/api/v2/config/toml", True),
     ("v2:memory/tree", "/api/v2/memory/tree", True),
     ("v2:models", "/api/v2/models", True),
-    ("v2:group/capability", "/api/v2/group/capability?id=216063968", True),
+    ("v2:group/capability", "/api/v2/group/capability?id=20001", True),
     ("v2:backup/list", "/api/v2/backup/list", True),
     # sessions/tokens 需要 is_admin 会话；只读 token 调用自检时降级为 warn，不算失败
     ("v2:sessions", "/api/v2/sessions", False),
@@ -1813,6 +2345,7 @@ class Api(BaseHTTPRequestHandler):
         session_id = secrets.token_hex(16)
         with LOCK:
             SESSIONS[session_id] = {"username": username, "login_time": time.time(), "is_admin": is_admin, "token_id": token_id}
+            _save_sessions()
         self.send_response(HTTPStatus.OK)
         self.send_header("Set-Cookie", f"fm_session={session_id}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL}")
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1974,21 +2507,32 @@ class Api(BaseHTTPRequestHandler):
             self.send_static(request.path.removeprefix("/static/"))
             return
         if request.path == "/api/health":
-            self.send_json(HTTPStatus.OK, {"ok": True, "service": "fm-control-center", "auth_required": True})
+            try:
+                _sdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+                asset_ver = str(max((int(os.path.getmtime(os.path.join(_sdir, f))) for f in os.listdir(_sdir) if os.path.isfile(os.path.join(_sdir, f))), default=0))
+            except Exception:
+                asset_ver = "0"
+            self.send_json(HTTPStatus.OK, {"ok": True, "service": "fm-control-center", "auth_required": True, "asset_ver": asset_ver})
         elif request.path == "/api/auth/me":
             session = self.current_session()
             if not session:
                 self.send_error_json(HTTPStatus.UNAUTHORIZED, "未登录或登录已过期，请先登录。")
             else:
                 self.send_json(HTTPStatus.OK, {"ok": True, "username": session["username"], "is_admin": bool(session.get("is_admin"))})
+        elif request.path == "/api/internal/quota_summary":
+            client_ip = str((self.client_address or ("", 0))[0] or "")
+            if not (client_ip in {"127.0.0.1", "::1"} or client_ip.startswith("172.")):
+                self.send_error_json(HTTPStatus.FORBIDDEN, "仅允许本机或内网访问")
+                return
+            self.send_json(HTTPStatus.OK, {"ok": True, "summary_text": _format_quota_summary_text()})
         elif request.path == "/api/auth/tokens":
             self.handle_token_list()
+        elif request.path in {"/console", "/now"}:
+            if not self.require_auth(api=False):
+                return
+            self.send_static("console.html" if request.path == "/console" else "now.html")
         elif not self.require_auth():
             return
-        elif request.path == "/console":
-            self.send_static("console.html")
-        elif request.path == "/now":
-            self.send_static("now.html")
         elif request.path == "/api/now":
             self.send_json(HTTPStatus.OK, {"ok": True, "data": now_snapshot()})
         elif request.path.startswith("/api/v2/"):
@@ -2271,13 +2815,211 @@ class Api(BaseHTTPRequestHandler):
             elif route == "members":
                 data = v2.member_search(arg("q"))
             elif route == "messages":
-                data = v2.message_search(arg("q"), arg("chat"), _int_arg(arg("days", "0"), 0), _int_arg(arg("limit", "100"), 100))
+                data = v2.message_search(
+                    arg("q"),
+                    arg("chat"),
+                    _int_arg(arg("days", "0"), 0),
+                    _int_arg(arg("limit", "100"), 100),
+                    _int_arg(arg("offset", "0"), 0),
+                    arg("has_images").lower() in {"1", "true", "yes", "on"},
+                    arg("bot").lower() in {"1", "true", "yes", "on"},
+                )
+            elif route == "media":
+                raw_bytes, mime = v2.media_file_read(arg("id"))
+                self.send_bytes(HTTPStatus.OK, raw_bytes, mime)
+                return
             elif route == "tools/audit":
                 data = v2.tools_audit(int(arg("days", "7") or 7), arg("tool"), arg("status"), int(arg("limit", "200") or 200))
             elif route == "tools/stats":
                 data = v2.tools_stats(_int_arg(arg("days", "7"), 7))
             elif route == "groups":
-                data = v2.groups_overview(fetch_domain)
+                raw = v2.groups_overview(fetch_domain)
+                ob_map = _onebot_group_map()
+                ob_friends = _onebot_friend_map()
+                priv_stats = _private_chat_stats()
+                aliases = v2._load_group_aliases() if hasattr(v2, "_load_group_aliases") else {}
+                hidden = {str(x) for x in (read_state().get("hidden_chats") or [])}
+                hl_scopes = set(v2.humanlike_scopes())
+                base_items = list(raw.get("items") or raw.get("groups") or [])
+                seen_ids = set()
+                enriched = []
+                for it in base_items:
+                    gid = str(it.get("group_id") or "")
+                    if not gid or gid in hidden:
+                        continue
+                    ob = ob_map.get(gid)
+                    if (gid in priv_stats or gid in ob_friends) and ob is None:
+                        continue
+                    seen_ids.add(gid)
+                    item = dict(it)
+                    if ob is not None:
+                        item["in_group"] = True
+                        item["platform"] = "qq"
+                        item["member_count"] = ob["member_count"]
+                        item["max_member_count"] = ob["max_member_count"]
+                        if (not item.get("name") or item.get("name") == gid) and ob.get("group_name"):
+                            item["name"] = ob["group_name"]
+                    else:
+                        item["in_group"] = False
+                        item["platform"] = "matrix" if (gid.startswith("!") or len(gid) > 13 or gid.startswith("-")) else "history"
+                        item["member_count"] = 0
+                        item["max_member_count"] = 0
+                    item["can_leave"] = bool(item["in_group"] or gid.startswith("!"))
+                    enriched.append(item)
+                for gid, ob in ob_map.items():
+                    if gid not in seen_ids and gid not in hidden:
+                        seen_ids.add(gid)
+                        enriched.append({
+                            "group_id": gid,
+                            "name": ob.get("group_name") or gid,
+                            "messages": 0,
+                            "humanlike": f"qq:group:{gid}" in hl_scopes,
+                            "in_group": True,
+                            "platform": "qq",
+                            "member_count": ob["member_count"],
+                            "max_member_count": ob["max_member_count"],
+                            "can_leave": True,
+                        })
+                qq_priv_ids = [uid for uid in ob_friends] + [cid for cid, st in priv_stats.items() if st.get("platform") == "PlatformQQ" and cid not in ob_friends]
+                for uid in qq_priv_ids:
+                    if not uid or uid in hidden or uid in ob_map or uid in seen_ids:
+                        continue
+                    seen_ids.add(uid)
+                    fr = ob_friends.get(uid) or {}
+                    ps = priv_stats.get(uid) or {}
+                    name = aliases.get(uid) or fr.get("remark") or fr.get("nickname") or uid
+                    enriched.append({
+                        "group_id": uid,
+                        "name": name,
+                        "messages": int(ps.get("messages") or 0),
+                        "humanlike": f"qq:private:{uid}" in hl_scopes,
+                        "in_group": False,
+                        "is_friend": uid in ob_friends,
+                        "platform": "private",
+                        "member_count": 0,
+                        "max_member_count": 0,
+                        "can_leave": uid in ob_friends,
+                    })
+                data = {
+                    **raw,
+                    "items": enriched,
+                    "hidden_count": len(hidden),
+                    "qq_online_count": len([x for x in enriched if x.get("in_group")]),
+                    "private_count": len([x for x in enriched if x.get("platform") == "private"]),
+                }
+            elif route == "doctor":
+                data = v2.doctor_check(fetch_domain, fetch_rpc)
+            elif route == "plugins":
+                if self.command == "POST":
+                    if not self.require_admin():
+                        return
+                    payload = self.read_json()
+                    if not isinstance(payload, dict):
+                        raise v2.ApiError("请求体必须是 JSON 对象")
+                    data = v2.plugins_set(payload)
+                    record_audit("set", "plugins", "agy-bridge", actor)
+                else:
+                    data = v2.plugins_get()
+            elif route == "memory/sleep":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                data = v2.memory_sleep(actor)
+                record_audit("sleep", "memory", str(data.get("cleaned_files") or 0), actor)
+            elif route == "memory/health":
+                data = v2.memory_health()
+            elif route == "memory/cleanup":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                data = v2.memory_cleanup(actor)
+                record_audit("cleanup", "memory", str(data.get("removed") or 0), actor)
+            elif route == "group/rename":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                payload = self.read_json()
+                if not isinstance(payload, dict):
+                    raise v2.ApiError("请求体必须是 JSON 对象")
+                data = v2.group_rename(payload.get("group_id"), payload.get("name"), actor)
+                record_audit("rename", "group", str(data.get("group_id") or ""), actor)
+            elif route == "group/leave":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                payload = self.read_json() or {}
+                mode = str(payload.get("mode") or "leave").strip().lower()
+                gid = str(payload.get("group_id") or "").strip()
+                if mode == "restore_all":
+                    with LOCK:
+                        st = read_state()
+                        st["hidden_chats"] = []
+                        write_state(st)
+                    record_audit("restore", "groups", "all", actor)
+                    data = {"ok": True, "left": False, "note": "已恢复全部隐藏的群与房间"}
+                elif not gid:
+                    raise v2.ApiError("缺少 group_id")
+                elif mode == "hide":
+                    with LOCK:
+                        st = read_state()
+                        hidden = [str(x) for x in (st.get("hidden_chats") or [])]
+                        if gid not in hidden:
+                            hidden.append(gid)
+                        st["hidden_chats"] = hidden
+                        write_state(st)
+                    record_audit("hide", "group", gid, actor)
+                    data = {"ok": True, "left": False, "note": "已从列表隐藏（未退群）"}
+                else:
+                    ob_map = _onebot_group_map(force=True)
+                    ob_friends = _onebot_friend_map(force=True)
+                    did_leave = False
+                    note = "已移出记录"
+                    if gid in ob_map:
+                        res = _onebot_ws_call("set_group_leave", {"group_id": int(gid), "is_dismiss": False}, timeout=8.0)
+                        if not isinstance(res, dict) or res.get("status") != "ok":
+                            raise v2.ApiError(str((res or {}).get("message") or (res or {}).get("wording") or "OneBot 退群未返回 ok"), 502)
+                        _ONEBOT_GROUPS_CACHE["ts"] = 0.0
+                        _ONEBOT_GROUPS_CACHE["data"] = {}
+                        did_leave = True
+                        note = f"FM 已正式退出 QQ 群 {gid}"
+                    elif gid in ob_friends:
+                        res = _onebot_ws_call("delete_friend", {"user_id": int(gid)}, timeout=8.0)
+                        if not isinstance(res, dict) or res.get("status") != "ok":
+                            raise v2.ApiError(str((res or {}).get("message") or (res or {}).get("wording") or "OneBot 删除好友未返回 ok"), 502)
+                        _ONEBOT_FRIENDS_CACHE["ts"] = 0.0
+                        _ONEBOT_FRIENDS_CACHE["data"] = {}
+                        did_leave = True
+                        note = f"FM 已删除好友 {gid}"
+                    elif gid.startswith("!"):
+                        ok_mx, msg_mx = _matrix_leave_room(gid)
+                        if not ok_mx:
+                            raise v2.ApiError(msg_mx, 502)
+                        did_leave = True
+                        note = msg_mx
+                    with LOCK:
+                        st = read_state()
+                        hidden = [str(x) for x in (st.get("hidden_chats") or [])]
+                        if gid not in hidden:
+                            hidden.append(gid)
+                        st["hidden_chats"] = hidden
+                        write_state(st)
+                    try:
+                        cur_hl = v2.humanlike_scopes()
+                        rms = {f"qq:group:{gid}", f"qq:private:{gid}"}
+                        if any(x in rms for x in cur_hl):
+                            v2.humanlike_set_scopes([x for x in cur_hl if x not in rms])
+                    except Exception:
+                        pass
+                    record_audit("leave" if did_leave else "remove", "group", gid, actor)
+                    data = {"ok": True, "left": did_leave, "note": note}
             elif route == "group":
                 data = v2.group_detail(arg("id"), fetch_domain)
                 # QA P2-8：不存在的群以前返回 200（messages:0 + domain 的 online:true），
@@ -2296,14 +3038,102 @@ class Api(BaseHTTPRequestHandler):
                 data = v2.all_members(_int_arg(arg("limit", "500"), 500))
             elif route == "actions":
                 data = v2.action_catalog()
+            elif route == "chats":
+                st = read_state()
+                hidden = set(str(x) for x in (st.get("hidden_chats") or []))
+                grp_data = v2.list_groups(fetch_domain) if hasattr(v2, "list_groups") else v2.groups_overview(fetch_domain)
+                grp_names = {str(g.get("group_id")): str(g.get("name") or g.get("group_id")) for g in (grp_data.get("items") or grp_data.get("groups") or []) if g.get("group_id") is not None}
+                rows = v2._query(
+                    "SELECT chat_id, kind_key, platform_key, COUNT(*) AS cnt, MAX(recorded_at) AS last_at, "
+                    "MAX(CASE WHEN is_bot=0 AND sender_username != '' THEN sender_username ELSE '' END) AS peer_name "
+                    "FROM chat_log WHERE chat_id IS NOT NULL "
+                    "GROUP BY chat_id, kind_key, platform_key ORDER BY MAX(id) DESC LIMIT 120"
+                )
+                seen = set()
+                items = []
+                for r in rows:
+                    cid = str(r.get("chat_id") or "").strip()
+                    if not cid or cid in hidden or cid in seen:
+                        continue
+                    seen.add(cid)
+                    kk = str(r.get("kind_key") or "")
+                    kind = "private" if kk in ("ChatPrivate", "ChatDirect") else "group"
+                    name = grp_names.get(cid) or (str(r.get("peer_name") or "").strip() if kind == "private" else "") or cid
+                    items.append({
+                        "chat_id": cid,
+                        "name": name,
+                        "kind": kind,
+                        "platform": str(r.get("platform_key") or "PlatformQQ"),
+                        "count": int(r.get("cnt") or 0),
+                        "last_at": str(r.get("last_at") or ""),
+                    })
+                for cid, name in grp_names.items():
+                    if cid not in seen and cid not in hidden:
+                        items.append({"chat_id": cid, "name": name, "kind": "group", "platform": "PlatformQQ", "count": 0, "last_at": ""})
+                data = {"items": items, "hidden_count": len(hidden)}
+            elif route == "chats/delete" and self.command == "POST":
+                if not self.require_admin():
+                    return
+                payload = self.read_json() or {}
+                cid = str(payload.get("chat_id") or "").strip()
+                act = str(payload.get("action") or "hide").strip()
+                with LOCK:
+                    st = read_state()
+                    hidden = [str(x) for x in (st.get("hidden_chats") or [])]
+                    if act == "restore_all":
+                        hidden = []
+                    elif cid and cid not in hidden:
+                        hidden.append(cid)
+                    st["hidden_chats"] = hidden
+                    write_state(st)
+                record_audit("delete" if act != "restore_all" else "restore", "chats", cid or "all", actor)
+                data = {"ok": True, "hidden_count": len(hidden)}
             elif route == "actions/run" and self.command == "POST":
                 payload = self.read_json() or {}
                 action_name = str(payload.get("name") or "")
                 if action_name == "send_message":
-                    data = {"ok": True, "result": fetch_rpc("chat.send", {
-                        "chat_id": str(payload.get("chat_id") or ""),
-                        "text": str(payload.get("text") or ""),
-                    })}
+                    chat_id_raw = str(payload.get("chat_id") or "").strip()
+                    text_raw = str(payload.get("text") or "").strip()
+                    chat_kind = str(payload.get("kind") or "group").strip().lower()
+                    if not chat_id_raw or not text_raw:
+                        data = {"ok": False, "error": "缺少 chat_id 或 text"}
+                    else:
+                        try:
+                            import tomllib
+                        except ImportError:
+                            import tomli as tomllib  # type: ignore
+                        import websocket
+                        with open("/runtime/config.toml", "rb") as _fh:
+                            _cfg = tomllib.load(_fh)
+                        _qq = (_cfg.get("driver") or {}).get("qq") or {}
+                        _host = str(_qq.get("host") or "fm-snowluma")
+                        _port = int(_qq.get("port") or 3001)
+                        _path = str(_qq.get("path") or "/")
+                        _tok = str(_qq.get("token") or "")
+                        _hdr = [f"Authorization: Bearer {_tok}"] if _tok else []
+                        _echo = "fm-send-" + secrets.token_hex(6)
+                        _gid = int(chat_id_raw.split(":")[-1])
+                        _ws = websocket.create_connection(f"ws://{_host}:{_port}{_path}", header=_hdr, timeout=8.0)
+                        try:
+                            if chat_kind == "private":
+                                _frame = {"action": "send_private_msg", "params": {"user_id": _gid, "message": text_raw}, "echo": _echo}
+                            else:
+                                _frame = {"action": "send_group_msg", "params": {"group_id": _gid, "message": text_raw}, "echo": _echo}
+                            _ws.send(json.dumps(_frame, ensure_ascii=False))
+                            _res = None
+                            _deadline = time.time() + 8.0
+                            while time.time() < _deadline:
+                                _msg = json.loads(_ws.recv())
+                                if isinstance(_msg, dict) and _msg.get("echo") == _echo:
+                                    _res = _msg
+                                    break
+                        finally:
+                            _ws.close()
+                        if not isinstance(_res, dict) or _res.get("status") != "ok":
+                            data = {"ok": False, "error": str((_res or {}).get("message") or (_res or {}).get("wording") or "OneBot 发送未返回 ok"), "result": _res}
+                        else:
+                            record_audit("send", "qq_" + chat_kind, str(_gid), actor)
+                            data = {"ok": True, "result": _res}
                 else:
                     data = v2.run_action(action_name, payload, None)
             elif route == "novels":
@@ -2342,11 +3172,27 @@ class Api(BaseHTTPRequestHandler):
                     data = v2.memory_file_write(payload.get("path") or arg("path"),
                                                 payload.get("content"), actor)
                     record_audit("save", "memory", str(data.get("path") or ""), actor)
+                elif self.command == "DELETE":
+                    if not self.require_admin():
+                        return
+                    data = v2.memory_file_delete(arg("path"), actor)
+                    record_audit("delete", "memory", str(data.get("path") or ""), actor)
                 elif self.command == "GET":
                     data = v2.memory_file_read(arg("path"))
                 else:
-                    method_not_allowed("GET, POST")
+                    method_not_allowed("GET, POST, DELETE")
                     return
+            elif route == "memory/delete":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                payload = self.read_json()
+                if not isinstance(payload, dict):
+                    raise v2.ApiError("请求体必须是 JSON 对象")
+                data = v2.memory_file_delete(payload.get("path") or arg("path"), actor)
+                record_audit("delete", "memory", str(data.get("path") or ""), actor)
             # ── v3: 模型（C）────────────────────────────────────────────
             elif route == "models":
                 data = v2.models_overview(fetch_rpc)
@@ -2361,9 +3207,11 @@ class Api(BaseHTTPRequestHandler):
                     raise v2.ApiError("请求体必须是 JSON 对象")
                 provider = str(payload.get("provider") or "").strip()
                 effort = str(payload.get("effort") or "").strip()
+                model_id = str(payload.get("model_id") or "").strip()
                 data = v2.models_switch(
                     provider, effort,
                     lambda method, params=None: fetch_rpc(method, params, timeout=45.0),
+                    model_id=model_id,
                 )
                 record_audit("switch", "model",
                              provider + (":" + effort if effort else ""), actor)
@@ -2514,6 +3362,281 @@ class Api(BaseHTTPRequestHandler):
                     raise v2.ApiError(str(exc), 403)
                 except RuntimeError as exc:
                     raise v2.ApiError(str(exc), 502)
+            elif route == "douyin/status":
+                data = json.loads(urlopen(Request("http://172.20.0.1:18789/login/status", method="GET"), timeout=15.0).read().decode("utf-8"))
+            elif route == "douyin/login":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                data = json.loads(urlopen(Request("http://172.20.0.1:18789/login/start", data=b"{}", headers={"Content-Type": "application/json"}, method="POST"), timeout=38.0).read().decode("utf-8"))
+            elif route == "douyin/logout":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                data = json.loads(urlopen(Request("http://172.20.0.1:18789/logout", data=b"{}", headers={"Content-Type": "application/json"}, method="POST"), timeout=15.0).read().decode("utf-8"))
+            elif route == "douyin/browse":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                payload = self.read_json() or {}
+                req = Request("http://172.20.0.1:18789/browse", data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+                data = json.loads(urlopen(req, timeout=45.0).read().decode("utf-8"))
+            elif route == "douyin/verify/action":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                payload = self.read_json() or {}
+                req = Request("http://172.20.0.1:18789/verify/action", data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+                data = json.loads(urlopen(req, timeout=22.0).read().decode("utf-8"))
+            elif route == "douyin/verify/submit":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                payload = self.read_json() or {}
+                req = Request("http://172.20.0.1:18789/verify/submit", data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+                data = json.loads(urlopen(req, timeout=28.0).read().decode("utf-8"))
+            elif route == "douyin/cookies/import":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                payload = self.read_json() or {}
+                req = Request("http://172.20.0.1:18789/cookies/import", data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+                try:
+                    data = json.loads(urlopen(req, timeout=45.0).read().decode("utf-8"))
+                except HTTPError as exc:
+                    err_body = exc.read().decode("utf-8", "ignore")
+                    try:
+                        err_json = json.loads(err_body)
+                        raise v2.ApiError(err_json.get("error") or err_body, exc.code)
+                    except v2.ApiError:
+                        raise
+                    except Exception:
+                        raise v2.ApiError(err_body or str(exc), exc.code)
+            elif route == "douyin/history":
+                qs = urlencode({k: v[0] for k, v in query.items() if k in ("source", "limit", "lite") and v})
+                u = "http://172.20.0.1:18789/history" + (("?" + qs) if qs else "")
+                data = json.loads(urlopen(Request(u, method="GET"), timeout=15.0).read().decode("utf-8"))
+            elif route == "douyin/thumb":
+                fname = re.sub(r"[^A-Za-z0-9_.-]", "", arg("file"))
+                if not fname:
+                    raise v2.ApiError("缺少缩略图文件名", 400)
+                u = "http://172.20.0.1:18789/history/thumb?" + urlencode({"file": fname})
+                try:
+                    raw_img = urlopen(Request(u, method="GET"), timeout=10.0).read()
+                except HTTPError as exc:
+                    raise v2.ApiError("缩略图不存在", exc.code)
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.send_header("Content-Length", str(len(raw_img)))
+                self.end_headers()
+                self.wfile.write(raw_img)
+                return
+            elif route == "douyin/history/delete":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                payload = self.read_json() or {}
+                req = Request("http://172.20.0.1:18789/history/delete", data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+                data = json.loads(urlopen(req, timeout=15.0).read().decode("utf-8"))
+            elif route == "douyin/auto/config":
+                if self.command == "POST":
+                    if not self.require_admin():
+                        return
+                    payload = self.read_json() or {}
+                    req = Request("http://172.20.0.1:18789/auto/config", data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+                    data = json.loads(urlopen(req, timeout=15.0).read().decode("utf-8"))
+                else:
+                    data = json.loads(urlopen(Request("http://172.20.0.1:18789/auto/config", method="GET"), timeout=15.0).read().decode("utf-8"))
+            elif route == "douyin/auto/run":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                req = Request("http://172.20.0.1:18789/auto/run", data=b"{}", headers={"Content-Type": "application/json"}, method="POST")
+                data = json.loads(urlopen(req, timeout=15.0).read().decode("utf-8"))
+            elif route.startswith("bili/"):
+                def _bili_call(sub_path: str, method: str = "GET", payload: dict | None = None, timeout: float = 20.0) -> dict:
+                    raw_body = json.dumps(payload or {}).encode("utf-8") if method == "POST" else None
+                    hdrs = {"Content-Type": "application/json"} if method == "POST" else {}
+                    req = Request("http://172.20.0.1:18790" + sub_path, data=raw_body, headers=hdrs, method=method)
+                    try:
+                        return json.loads(urlopen(req, timeout=timeout).read().decode("utf-8"))
+                    except HTTPError as exc:
+                        err_body = exc.read().decode("utf-8", "ignore")
+                        try:
+                            err_json = json.loads(err_body)
+                            raise v2.ApiError(err_json.get("error") or err_json.get("message") or err_body, exc.code)
+                        except v2.ApiError:
+                            raise
+                        except Exception:
+                            raise v2.ApiError(err_body or str(exc), exc.code)
+
+                if route == "bili/status":
+                    live = arg("live") in ("1", "true")
+                    data = _bili_call("/login/status" + ("?live=1" if live else ""), "GET", timeout=15.0)
+                elif route == "bili/poll":
+                    data = _bili_call("/login/poll", "GET", timeout=15.0)
+                elif route == "bili/login":
+                    if self.command != "POST":
+                        method_not_allowed("POST")
+                        return
+                    if not self.require_admin():
+                        return
+                    data = _bili_call("/login/start", "POST", {}, timeout=15.0)
+                elif route == "bili/logout":
+                    if self.command != "POST":
+                        method_not_allowed("POST")
+                        return
+                    if not self.require_admin():
+                        return
+                    data = _bili_call("/logout", "POST", {}, timeout=15.0)
+                elif route == "bili/cookies/import":
+                    if self.command != "POST":
+                        method_not_allowed("POST")
+                        return
+                    if not self.require_admin():
+                        return
+                    data = _bili_call("/cookies/import", "POST", self.read_json() or {}, timeout=20.0)
+                elif route == "bili/browse":
+                    if self.command != "POST":
+                        method_not_allowed("POST")
+                        return
+                    if not self.require_admin():
+                        return
+                    data = _bili_call("/browse", "POST", self.read_json() or {}, timeout=55.0)
+                elif route == "bili/history":
+                    qs = urlencode({k: v[0] for k, v in query.items() if k in ("source", "limit", "lite") and v})
+                    data = _bili_call("/history" + (("?" + qs) if qs else ""), "GET", timeout=15.0)
+                elif route == "bili/cover":
+                    fname = re.sub(r"[^A-Za-z0-9_.-]", "", arg("file"))
+                    if not fname:
+                        raise v2.ApiError("缺少封面文件名", 400)
+                    u = "http://172.20.0.1:18790/history/cover?" + urlencode({"file": fname})
+                    try:
+                        raw_img = urlopen(Request(u, method="GET"), timeout=10.0).read()
+                    except HTTPError as exc:
+                        raise v2.ApiError("封面不存在", exc.code)
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "image/jpeg")
+                    self.send_header("Cache-Control", "public, max-age=86400")
+                    self.send_header("Content-Length", str(len(raw_img)))
+                    self.end_headers()
+                    self.wfile.write(raw_img)
+                    return
+                elif route == "bili/history/delete":
+                    if self.command != "POST":
+                        method_not_allowed("POST")
+                        return
+                    if not self.require_admin():
+                        return
+                    data = _bili_call("/history/delete", "POST", self.read_json() or {}, timeout=15.0)
+                elif route == "bili/auto/config":
+                    if self.command == "POST":
+                        if not self.require_admin():
+                            return
+                        data = _bili_call("/auto/config", "POST", self.read_json() or {}, timeout=15.0)
+                    else:
+                        data = _bili_call("/auto/config", "GET", timeout=15.0)
+                elif route == "bili/auto/run":
+                    if self.command != "POST":
+                        method_not_allowed("POST")
+                        return
+                    if not self.require_admin():
+                        return
+                    data = _bili_call("/auto/run", "POST", {}, timeout=15.0)
+                elif route == "bili/action/comment":
+                    if self.command != "POST":
+                        method_not_allowed("POST")
+                        return
+                    if not self.require_admin():
+                        return
+                    data = _bili_call("/action/comment", "POST", self.read_json() or {}, timeout=20.0)
+                elif route == "bili/action/dynamic":
+                    if self.command != "POST":
+                        method_not_allowed("POST")
+                        return
+                    if not self.require_admin():
+                        return
+                    data = _bili_call("/action/dynamic", "POST", self.read_json() or {}, timeout=20.0)
+                else:
+                    raise v2.ApiError(f"未知 B 站接口: {route}", 404)
+            elif route.startswith("world/"):
+                def _world_call(sub_path: str, method: str = "GET", payload: dict | None = None, timeout: float = 20.0) -> dict:
+                    raw_body = json.dumps(payload or {}).encode("utf-8") if method == "POST" else None
+                    hdrs = {"Content-Type": "application/json"} if method == "POST" else {}
+                    req = Request("http://172.20.0.1:18791" + sub_path, data=raw_body, headers=hdrs, method=method)
+                    try:
+                        return json.loads(urlopen(req, timeout=timeout).read().decode("utf-8"))
+                    except HTTPError as exc:
+                        err_body = exc.read().decode("utf-8", "ignore")
+                        raise v2.ApiError(err_body or str(exc), exc.code)
+
+                if route == "world/state":
+                    data = _world_call("/state", "GET", timeout=15.0)
+                elif route == "world/diary":
+                    qs = urlencode({k: v[0] for k, v in query.items() if k in ("limit",) and v})
+                    data = _world_call("/diary" + (("?" + qs) if qs else ""), "GET", timeout=12.0)
+                elif route == "world/search":
+                    q = arg("q")
+                    multi = arg("multi", "0")
+                    data = _world_call("/search?" + urlencode({"q": q, "multi": multi}), "GET", timeout=15.0)
+                elif route == "world/go":
+                    if self.command != "POST":
+                        method_not_allowed("POST")
+                        return
+                    if not self.require_admin():
+                        return
+                    data = _world_call("/go", "POST", self.read_json() or {}, timeout=25.0)
+                elif route == "world/step":
+                    if self.command != "POST":
+                        method_not_allowed("POST")
+                        return
+                    if not self.require_admin():
+                        return
+                    data = _world_call("/step", "POST", self.read_json() or {}, timeout=20.0)
+                elif route == "world/config":
+                    if self.command == "POST":
+                        if not self.require_admin():
+                            return
+                        data = _world_call("/config", "POST", self.read_json() or {}, timeout=12.0)
+                    else:
+                        data = _world_call("/config", "GET", timeout=12.0)
+                elif route in ("world/snapshot.png", "world/tile", "world/wiki_img"):
+                    if route == "world/snapshot.png":
+                        sub = "/snapshot.png"
+                    elif route == "world/tile":
+                        sub = "/tile?" + urlencode({k: v[0] for k, v in query.items() if k in ("x", "y", "z", "style") and v})
+                    else:
+                        sub = "/wiki_img?" + urlencode({k: v[0] for k, v in query.items() if k in ("url", "idx") and v})
+                    try:
+                        with urlopen(Request("http://172.20.0.1:18791" + sub, method="GET"), timeout=12.0) as resp:
+                            raw_img = resp.read()
+                            ctype = resp.headers.get("Content-Type") or "image/png"
+                    except HTTPError as exc:
+                        raise v2.ApiError("地图图片加载失败", exc.code)
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Cache-Control", "no-store" if route == "world/snapshot.png" else "public, max-age=604800")
+                    self.send_header("Content-Length", str(len(raw_img)))
+                    self.end_headers()
+                    self.wfile.write(raw_img)
+                    return
+                else:
+                    raise v2.ApiError(f"未知世界地图接口: {route}", 404)
             # ══ v4: A. 分析类（sqlite chat_log / audit_log）═════════════════
             elif route == "analytics/messages":
                 data = v4.analytics_messages(arg("days", "14"))
@@ -2533,6 +3656,16 @@ class Api(BaseHTTPRequestHandler):
                 data = v4.library_text(fetch_domain, arg("id"))
             elif route == "contests":
                 data = v4.contests(fetch_domain)
+            elif route == "contest/today_detail":
+                qs = urlencode({
+                    "contest": arg("contest"),
+                    "label": arg("label"),
+                    "group_id": arg("group_id"),
+                    "group_name": arg("group_name"),
+                    "date": arg("date"),
+                })
+                res_ct = fetch_domain("/contest/text?" + qs)
+                data = res_ct.get("data") if isinstance(res_ct, dict) and isinstance(res_ct.get("data"), dict) else res_ct
             elif route == "members/leaderboard":
                 data = v4.members_leaderboard(fetch_domain, arg("days", "7"), arg("limit", "20"),
                                               arg("group_id"), arg("metric"))
@@ -2561,6 +3694,183 @@ class Api(BaseHTTPRequestHandler):
             elif route == "qq/status":
                 # 10s 缓存 + ?force=1；宿主机代理采集一次 ~0.3s（含 6 万行日志解析）
                 data = v4.qq_status(arg("force"))
+                try:
+                    raw = _onebot_ws_call("get_login_info", timeout=2.5)
+                    info = raw.get("data") if isinstance(raw, dict) and isinstance(raw.get("data"), dict) else raw
+                    if isinstance(info, dict) and info.get("user_id"):
+                        data = dict(data)
+                        data["login_info"] = {
+                            "user_id": str(info.get("user_id") or ""),
+                            "nickname": str(info.get("nickname") or ""),
+                        }
+                        if not data.get("uin"):
+                            data["uin"] = str(info.get("user_id") or "")
+                except Exception:
+                    pass
+            elif route == "proxy/status":
+                req = Request("http://172.20.0.1:18788/proxy/status", method="GET")
+                data = json.loads(urlopen(req, timeout=8.0).read().decode("utf-8"))
+            elif route == "proxy/subscription":
+                req = Request("http://172.20.0.1:18788/proxy/subscription", method="GET")
+                data = json.loads(urlopen(req, timeout=5.0).read().decode("utf-8"))
+            elif route == "proxy/subscription/update":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                payload = self.read_json() or {}
+                sub_url = str(payload.get("url") or "").strip()
+                req = Request(
+                    "http://172.20.0.1:18788/proxy/subscription/update",
+                    data=json.dumps({"url": sub_url}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                data = json.loads(urlopen(req, timeout=25.0).read().decode("utf-8"))
+                record_audit("update", "proxy:subscription", sub_url[:80] if sub_url else "saved", actor)
+            elif route == "proxy/delay":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                payload = self.read_json() or {}
+                req = Request(
+                    "http://172.20.0.1:18788/proxy/delay",
+                    data=json.dumps({"name": str(payload.get("name") or "")}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                data = json.loads(urlopen(req, timeout=25.0).read().decode("utf-8"))
+            elif route == "proxy/select":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                payload = self.read_json() or {}
+                node_name = str(payload.get("name") or "").strip()
+                group_name = str(payload.get("group") or "manual").strip()
+                if not node_name:
+                    self.send_error_json(HTTPStatus.BAD_REQUEST, "缺少节点名称")
+                    return
+                req = Request(
+                    "http://172.20.0.1:18788/proxy/select",
+                    data=json.dumps({"name": node_name, "group": group_name}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                data = json.loads(urlopen(req, timeout=8.0).read().decode("utf-8"))
+                record_audit("select", f"proxy:{group_name}", node_name, actor)
+            elif route == "models/quota":
+                data = _collect_models_quota(force=(arg("force") == "1"))
+            elif route == "models/accounts":
+                qs_f = "?force=1" if arg("force") == "1" else ""
+                data = json.loads(urlopen(Request(f"http://172.20.0.1:18788/accounts/status{qs_f}", method="GET"), timeout=14.0).read().decode("utf-8"))
+            elif route == "models/accounts/login/start":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                req = Request("http://172.20.0.1:18788/accounts/login/start", data=b"{}", headers={"Content-Type": "application/json"}, method="POST")
+                data = json.loads(urlopen(req, timeout=20.0).read().decode("utf-8"))
+            elif route == "models/accounts/login/submit":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                payload = self.read_json() or {}
+                req = Request("http://172.20.0.1:18788/accounts/login/submit", data=json.dumps({"code": str(payload.get("code") or "")}).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+                data = json.loads(urlopen(req, timeout=20.0).read().decode("utf-8"))
+            elif route == "models/accounts/select":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                payload = self.read_json() or {}
+                req = Request("http://172.20.0.1:18788/accounts/select", data=json.dumps({"id": str(payload.get("id") or "")}).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+                data = json.loads(urlopen(req, timeout=6.0).read().decode("utf-8"))
+            elif route == "models/images":
+                data = _collect_image_providers_quota()
+            elif route == "models/images/select":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                payload = self.read_json() or {}
+                prov = str(payload.get("provider") or "").strip()
+                role = str(payload.get("role") or "current").strip()
+                if not prov:
+                    self.send_error_json(HTTPStatus.BAD_REQUEST, "缺少生图通道名称")
+                    return
+                rt_dir = Path("/runtime") if Path("/runtime/config.toml").exists() else Path("/opt/fm-cosmobot/runtime")
+                if role == "fallback":
+                    (rt_dir / "image-fallback-selection").write_text(prov + "\n", encoding="utf-8")
+                else:
+                    (rt_dir / "image-model-selection").write_text(prov + "\n", encoding="utf-8")
+                    cfg_p = rt_dir / "config.toml"
+                    if cfg_p.exists():
+                        import re as _re, shutil as _sh
+                        _sh.copy2(cfg_p, Path("/data/backups") / f"config.toml.bak-imgsel-{int(time.time())}" if Path("/data/backups").exists() else cfg_p.with_suffix(".toml.bak"))
+                        raw_cfg = cfg_p.read_text(encoding="utf-8")
+                        new_cfg = _re.sub(r'(?m)^image\s*=\s*"[^"]*"', f'image = "{prov}"', raw_cfg, count=1)
+                        if new_cfg != raw_cfg:
+                            cfg_p.write_text(new_cfg, encoding="utf-8")
+                record_audit("select", f"image_model:{role}", prov, actor)
+                data = {"ok": True, "provider": prov, "role": role}
+            elif route == "models/images/save":
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                payload = self.read_json() or {}
+                prov = str(payload.get("provider") or "").strip()
+                model_id = str(payload.get("model") or "").strip()
+                base_url = str(payload.get("base_url") or "").strip()
+                api_key = str(payload.get("api_key") or "").strip()
+                can_gen = bool(payload.get("can_generate", True))
+                can_edit = bool(payload.get("can_edit", True))
+                timeout_s = max(15, min(600, int(payload.get("timeout") or 180)))
+                if not prov or not model_id or not base_url:
+                    self.send_error_json(HTTPStatus.BAD_REQUEST, "通道名称、模型 ID 和 API 地址不能为空")
+                    return
+                rt_dir = Path("/runtime") if Path("/runtime/config.toml").exists() else Path("/opt/fm-cosmobot/runtime")
+                cfg_p = rt_dir / "config.toml"
+                import re as _re, shutil as _sh, tomllib as _tomllib
+                if Path("/data/backups").exists():
+                    _sh.copy2(cfg_p, Path("/data/backups") / f"config.toml.bak-imgcfg-{int(time.time())}")
+                raw_cfg = cfg_p.read_text(encoding="utf-8")
+                parsed = _tomllib.loads(raw_cfg)
+                old_prof = ((parsed.get("llm") or {}).get("image_provider") or {}).get(prov) or {}
+                final_key = api_key or str(old_prof.get("api_key") or "")
+                sec_header = f"[llm.image_provider.{prov}]"
+                lines = [
+                    sec_header,
+                    f'base_url = "{base_url}"',
+                    f'api_key = "{final_key}"',
+                    f'model = "{model_id}"',
+                    f"can_generate = {'true' if can_gen else 'false'}",
+                    f"can_edit = {'true' if can_edit else 'false'}",
+                    f"timeout = {timeout_s}",
+                ]
+                if old_prof.get("protocol"):
+                    lines.append(f'protocol = "{old_prof["protocol"]}"')
+                block = "\n".join(lines) + "\n"
+                pat = _re.compile(rf"(?ms)^\[llm\.image_provider\.{_re.escape(prov)}\]\s*\n.*?(?=^\[|\Z)")
+                if pat.search(raw_cfg):
+                    new_cfg = pat.sub(block + "\n", raw_cfg, count=1)
+                else:
+                    new_cfg = raw_cfg.rstrip() + "\n\n" + block
+                _tomllib.loads(new_cfg)
+                cfg_p.write_text(new_cfg, encoding="utf-8")
+                record_audit("save", "image_model", prov, actor)
+                data = {"ok": True, "provider": prov}
             elif route == "qq/screen":
                 if self.command != "GET":
                     method_not_allowed("GET")
@@ -3122,6 +4432,7 @@ class Api(BaseHTTPRequestHandler):
             if session:
                 with LOCK:
                     SESSIONS.pop(session["session_id"], None)
+                    _save_sessions()
             body = json.dumps({"ok": True}, ensure_ascii=False).encode("utf-8")
             self.send_response(HTTPStatus.OK)
             self.send_header("Set-Cookie", "fm_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
@@ -3370,8 +4681,9 @@ class Api(BaseHTTPRequestHandler):
         self.send_json(HTTPStatus.OK, {"ok": True, "deleted": parts[1]})
 
     def send_static(self, name: str, head_only: bool = False) -> None:
-        candidate = (ROOT / "static" / name).resolve()
-        if candidate.parent != (ROOT / "static").resolve() or not candidate.is_file():
+        static_root = (ROOT / "static").resolve()
+        candidate = (static_root / name).resolve()
+        if (candidate != static_root and static_root not in candidate.parents) or not candidate.is_file():
             self.send_error_json(HTTPStatus.NOT_FOUND, "页面不存在。")
             return
         body = candidate.read_bytes()

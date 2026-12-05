@@ -3665,6 +3665,50 @@ def write_setting(db: sqlite3.Connection, key: str, value) -> None:
     )
 
 
+HUMANLIKE_SETTING_KEY = "humanlike"
+HUMANLIKE_DEFAULT_DAILY_LIMIT = 3
+HUMANLIKE_MAX_DAILY_LIMIT = 50
+
+
+def humanlike_scopes(db: sqlite3.Connection) -> dict:
+    state = read_setting(db, HUMANLIKE_SETTING_KEY, {})
+    return dict(state) if isinstance(state, dict) else {}
+
+
+def humanlike_for_scope(db: sqlite3.Connection, scope: str) -> dict:
+    entry = humanlike_scopes(db).get(scope)
+    if not isinstance(entry, dict):
+        return {"scope": scope, "enabled": False, "daily_limit": HUMANLIKE_DEFAULT_DAILY_LIMIT}
+    try:
+        limit = int(entry.get("daily_limit", HUMANLIKE_DEFAULT_DAILY_LIMIT))
+    except (TypeError, ValueError):
+        limit = HUMANLIKE_DEFAULT_DAILY_LIMIT
+    limit = max(0, min(HUMANLIKE_MAX_DAILY_LIMIT, limit))
+    return {"scope": scope, "enabled": bool(entry.get("enabled", False)), "daily_limit": limit}
+
+
+def set_humanlike(db: sqlite3.Connection, scope: str, *, enabled=None, daily_limit=None) -> dict:
+    state = humanlike_scopes(db)
+    entry = state.get(scope)
+    if not isinstance(entry, dict):
+        entry = {}
+    else:
+        entry = dict(entry)
+    current = humanlike_for_scope(db, scope)
+    if enabled is not None:
+        entry["enabled"] = bool(enabled)
+    elif "enabled" not in entry:
+        entry["enabled"] = current["enabled"]
+    if daily_limit is not None:
+        entry["daily_limit"] = max(0, min(HUMANLIKE_MAX_DAILY_LIMIT, int(daily_limit)))
+    elif "daily_limit" not in entry:
+        entry["daily_limit"] = current["daily_limit"]
+    state[scope] = entry
+    write_setting(db, HUMANLIKE_SETTING_KEY, state)
+    db.commit()
+    return humanlike_for_scope(db, scope)
+
+
 def group_features(db: sqlite3.Connection, group_id: str) -> dict:
     row = db.execute("SELECT features_json FROM groups WHERE group_id=?", (group_id,)).fetchone()
     if not row:
@@ -6776,6 +6820,13 @@ class Api(BaseHTTPRequestHandler):
                     "online": not bool(row["paused"]) if row else True,
                     "updated_at": row["updated_at"] if row else None,
                 })
+            if request.path == "/humanlike":
+                scope = query.get("scope", [""])[0].strip()
+                if not scope:
+                    all_scopes = humanlike_scopes(db)
+                    enabled_list = [k for k, v in all_scopes.items() if isinstance(v, dict) and v.get("enabled")]
+                    return self.json({"scopes": enabled_list, "items": all_scopes})
+                return self.json(humanlike_for_scope(db, scope))
             if request.path == "/repeat-follow/state":
                 group_id = query.get("group_id", [""])[0].strip()
                 state = read_setting(db, "repeat_follow", {})
@@ -6881,6 +6932,108 @@ class Api(BaseHTTPRequestHandler):
                 )
                 rows = db.execute(sql, tuple(params + [limit])).fetchall()
                 return self.json([json.loads(row["source_json"]) for row in rows])
+            if request.path == "/contest/text":
+                contest_q = query_value(query, "contest", "").strip()
+                label_q = query_value(query, "label", "").strip()
+                gname_q = query_value(query, "group_name", "").strip()
+                gid_q = query_value(query, "group_id", "").strip()
+                date_q = query_value(query, "date", "").strip() or datetime.now(CHINA_TZ).strftime("%Y-%m-%d")
+
+                text_info = None
+                reason = ""
+                is_555 = contest_q in {"555", "555赛文"} or "555" in label_q
+                if is_555:
+                    row = db.execute(
+                        "SELECT competition_date, title, body, difficulty FROM ai_contest_texts WHERE competition_date = ? ORDER BY rowid DESC LIMIT 1",
+                        (date_q,),
+                    ).fetchone()
+                    if row is None:
+                        row = db.execute(
+                            "SELECT competition_date, title, body, difficulty FROM ai_contest_texts WHERE competition_date <= ? ORDER BY competition_date DESC, rowid DESC LIMIT 1",
+                            (date_q,),
+                        ).fetchone()
+                    if row is not None and str(row["body"] or "").strip():
+                        body_txt = str(row["body"]).strip()
+                        text_info = {
+                            "available": True,
+                            "title": str(row["title"] or "555 AI 赛文"),
+                            "content": body_txt,
+                            "char_count": len(body_txt),
+                            "difficulty": str(row["difficulty"] or ""),
+                            "source_group": "555赛文",
+                            "competition_date": str(row["competition_date"] or date_q),
+                        }
+                    else:
+                        reason = f"未收录 {date_q} 的 555 AI 赛文正文。"
+                else:
+                    cands = []
+                    for raw_c in (gname_q, label_q.replace("赛文", "").strip(), label_q, contest_q):
+                        if raw_c and raw_c not in cands and not raw_c.isdigit():
+                            cands.append(raw_c)
+                    row = None
+                    for cand in cands:
+                        row = db.execute(
+                            "SELECT text_id, title, source_group, competition_date, relative_path, char_count, content FROM contest_texts WHERE competition_date = ? AND (source_group = ? OR source_group LIKE ?) ORDER BY rowid DESC LIMIT 1",
+                            (date_q, cand, f"%{cand}%"),
+                        ).fetchone()
+                        if row is not None:
+                            break
+                    if row is not None:
+                        body_txt = read_contest_content(row)
+                        if body_txt:
+                            text_info = {
+                                "available": True,
+                                "text_id": str(row["text_id"] or ""),
+                                "title": str(row["title"] or label_q or contest_q),
+                                "content": body_txt,
+                                "char_count": int(row["char_count"] or len(body_txt)),
+                                "difficulty": "",
+                                "source_group": str(row["source_group"] or gname_q or ""),
+                                "competition_date": str(row["competition_date"] or date_q),
+                            }
+                    if text_info is None:
+                        reason = f"未获取到 {date_q}「{label_q or contest_q}」的赛文正文：该赛事属于外部实时赛文或本地赛文库暂未收录原文，当前仅归档了成绩记录。"
+
+                scores = []
+                if is_555:
+                    srows = db.execute(
+                        "SELECT user_id, user_name, group_id, speed, key_rate, accuracy, source_json FROM ai_contest_scores WHERE competition_date = ? ORDER BY speed DESC LIMIT 20",
+                        (date_q,),
+                    ).fetchall()
+                    for sr in srows:
+                        try:
+                            sj = json.loads(sr["source_json"])
+                        except Exception:
+                            sj = {}
+                        scores.append({
+                            "user_id": str(sr["user_id"] or sj.get("sender_id") or ""),
+                            "user_name": str(sr["user_name"] or sj.get("sender_name") or sr["user_id"] or ""),
+                            "speed": round(float(sr["speed"] or 0), 2),
+                            "keystroke": round(float(sr["key_rate"] or 0), 2),
+                            "accuracy": round(float(sr["accuracy"] or 0), 2),
+                            "group_name": str(sj.get("group_name") or sr["group_id"] or ""),
+                        })
+                else:
+                    sql_s = "SELECT user_id, user_name, speed, key_rate, accuracy, group_id FROM contest_scores WHERE score_date = ? AND (contest_key = ? OR contest_name = ?)"
+                    params_s = [date_q, contest_q, contest_q]
+                    if gid_q:
+                        sql_s += " AND group_id = ?"
+                        params_s.append(gid_q)
+                    sql_s += " ORDER BY speed DESC LIMIT 20"
+                    for sr in db.execute(sql_s, tuple(params_s)).fetchall():
+                        scores.append({
+                            "user_id": str(sr["user_id"] or ""),
+                            "user_name": str(sr["user_name"] or sr["user_id"] or ""),
+                            "speed": round(float(sr["speed"] or 0), 2),
+                            "keystroke": round(float(sr["key_rate"] or 0), 2),
+                            "accuracy": round(float(sr["accuracy"] or 0), 2),
+                            "group_name": str(sr["group_id"] or ""),
+                        })
+
+                out = text_info or {"available": False, "title": label_q or contest_q, "reason": reason, "competition_date": date_q, "source_group": gname_q}
+                out["scores"] = scores
+                return self.json(out)
+
             if request.path == "/contest/search":
                 text = query.get("q", [""])[0].strip()
                 source_group = query.get("source", [""])[0].strip()
@@ -7220,6 +7373,7 @@ class Api(BaseHTTPRequestHandler):
             "/novel/score",
             "/typing/stats",
             "/group-state", "/group-capability", "/events/message", "/events/recall",
+            "/humanlike",
             "/repeat-follow/state", "/repeat-follow/check", "/bot-guard/check",
             "/library/session/start", "/library/session/continue", "/library/session/continue-same",
             "/library/session/continue-previous",
@@ -7251,6 +7405,24 @@ class Api(BaseHTTPRequestHandler):
                 db.execute("INSERT INTO group_runtime VALUES (?, ?, ?) ON CONFLICT(group_id) DO UPDATE SET paused=excluded.paused,updated_at=excluded.updated_at", (group_id, 0 if online else 1, time.time()))
                 db.commit()
                 return self.json({"group_id": group_id, "online": online})
+            finally:
+                db.close()
+
+        if request.path == "/humanlike":
+            scope = str(payload.get("scope") or "").strip()
+            if not scope:
+                return self.json({"error": "scope is required"}, HTTPStatus.BAD_REQUEST)
+            enabled = payload.get("enabled")
+            daily_limit = payload.get("daily_limit")
+            if enabled is not None and not isinstance(enabled, bool):
+                return self.json({"error": "enabled must be boolean when present"}, HTTPStatus.BAD_REQUEST)
+            if daily_limit is not None and (
+                not isinstance(daily_limit, int) or isinstance(daily_limit, bool) or daily_limit < 0
+            ):
+                return self.json({"error": "daily_limit must be a non-negative integer when present"}, HTTPStatus.BAD_REQUEST)
+            db = connect(self.db_path)
+            try:
+                return self.json(set_humanlike(db, scope, enabled=enabled, daily_limit=daily_limit))
             finally:
                 db.close()
 
