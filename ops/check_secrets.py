@@ -14,7 +14,7 @@ ASSIGNMENT = re.compile(
     r"(?i)^\s*(?:[\"']?)(api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)"
     r"(?:[\"']?)\s*[:=]\s*[\"']([^\"']*)[\"']\s*(?:$|[,#])"
 )
-PLACEHOLDERS = ("replace", "example", "something", "changeme", "<", "${")
+PLACEHOLDERS = ("replace", "example", "something", "changeme", "is required", "<", "${")
 
 
 def tracked_files() -> list[Path]:

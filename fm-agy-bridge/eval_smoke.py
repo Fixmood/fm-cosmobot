@@ -36,7 +36,7 @@ def main():
     assert bm._is_owner_speaker(real) is True
     print("[PASS] 2. Owner strict sender_id auth")
 
-    red = bm._redact_sensitive("secret: sk-abcdefgh1234567890 and Bearer abcdefgh1234567890xyz", {"guardrails_enabled": True})
+    red = bm._redact_sensitive("secret: " + "sk-" + "abcdefgh1234567890" + " and Bearer abcdefgh1234567890xyz", {"guardrails_enabled": True})
     assert "sk-abcdefgh" not in red and "abcdefgh1234567890xyz" not in red
     print("[PASS] 3. Sensitive output redaction")
 

@@ -119,7 +119,7 @@ class AdminApiTest(unittest.TestCase):
             status, payload = self.request("GET", "/api/domain/contests")
         self.assertEqual(status, 200)
         self.assertTrue(payload["ok"])
-        fetch.assert_called_once_with("/contest/search?limit=50", "")
+        fetch.assert_called_once_with("/contest/search", "limit=50")
 
     def test_runtime_rpc_is_gracefully_disabled_by_default(self):
         old_enabled = app.RPC_ENABLED

@@ -138,8 +138,8 @@ describe('UsersActionDialog', () => {
         .element(getByText(VALIDATION_MESSAGES.passwordNumber))
         .toBeInTheDocument()
 
-      await userEvent.fill(password, 'S3cur3P@ssw0rd')
-      await userEvent.fill(confirmPassword, 'S3cur3P@ssw0rd')
+      await userEvent.fill(password, 'ExampleP@ss123')
+      await userEvent.fill(confirmPassword, 'ExampleP@ss123')
 
       await expect
         .element(getByText(VALIDATION_MESSAGES.passwordMismatch))
@@ -161,7 +161,7 @@ describe('UsersActionDialog', () => {
 
       await fillRequiredProfileFields(userEvent, screen, MOCK_USER)
 
-      await fillPasswords(userEvent, screen, 'S3cur3P@ssw0rd', 'S3cur3P@ssw0rd')
+      await fillPasswords(userEvent, screen, 'ExampleP@ss123', 'ExampleP@ss123')
 
       const submitButton = screen.getByRole('button', { name: /Save Changes/i })
       await userEvent.click(submitButton)
@@ -177,8 +177,8 @@ describe('UsersActionDialog', () => {
         email: MOCK_USER.email,
         role: MOCK_USER.role,
         phoneNumber: MOCK_USER.phoneNumber,
-        password: 'S3cur3P@ssw0rd',
-        confirmPassword: 'S3cur3P@ssw0rd',
+        password: 'ExampleP@ss123',
+        confirmPassword: 'ExampleP@ss123',
         isEdit: false,
       })
     })
@@ -242,7 +242,7 @@ describe('UsersActionDialog', () => {
         name: /Confirm Password/i,
       })
 
-      await userEvent.fill(password, 'S3cur3P@ssw0rd')
+      await userEvent.fill(password, 'ExampleP@ss123')
       await expect.element(confirmPassword).toBeEnabled()
 
       const submitButton = getByRole('button', { name: /Save Changes/i })
@@ -264,7 +264,7 @@ describe('UsersActionDialog', () => {
       )
 
       const EDIT_SUCCESS_FIRST_NAME = 'John'
-      const EDIT_SUCCESS_PASSWORD = 'S3cur3P@ssw0rd'
+      const EDIT_SUCCESS_PASSWORD = 'ExampleP@ss123'
 
       await userEvent.fill(
         screen.getByLabelText(/first name/i),

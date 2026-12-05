@@ -1034,9 +1034,44 @@ def build_score_analysis(
     }
 
 
+SQLITE_BUSY_TIMEOUT_MS = 5000
+SQLITE_LOCK_RETRIES = 3
+SQLITE_LOCK_RETRY_DELAY = 0.1
+
+
+def is_sqlite_lock_error(error: Exception) -> bool:
+    message = str(error).lower()
+    return "database is locked" in message or "database table is locked" in message
+
+
+class RetryingConnection(sqlite3.Connection):
+    def _with_lock_retry(self, operation, *args, **kwargs):
+        for retry in range(SQLITE_LOCK_RETRIES + 1):
+            try:
+                return operation(*args, **kwargs)
+            except sqlite3.OperationalError as error:
+                if not is_sqlite_lock_error(error) or retry >= SQLITE_LOCK_RETRIES:
+                    raise
+                time.sleep(SQLITE_LOCK_RETRY_DELAY)
+
+    def execute(self, sql, parameters=(), /):
+        return self._with_lock_retry(super().execute, sql, parameters)
+
+    def executemany(self, sql, parameters, /):
+        return self._with_lock_retry(super().executemany, sql, parameters)
+
+    def executescript(self, sql_script, /):
+        return self._with_lock_retry(super().executescript, sql_script)
+
+    def commit(self):
+        return self._with_lock_retry(super().commit)
+
+
 def connect(path: str) -> sqlite3.Connection:
-    db = sqlite3.connect(path)
+    db = sqlite3.connect(path, timeout=SQLITE_BUSY_TIMEOUT_MS / 1000, factory=RetryingConnection)
     db.row_factory = sqlite3.Row
+    db.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
+    db.execute("PRAGMA synchronous=NORMAL")
     db.executescript(SCHEMA)
     # 「文来」要排除这个会话最近发过的文章 —— 2026-10-30 之前只排除当前一篇，
     # 于是 A → B → A 会重复（难度高时候选池小，特别明显）。
@@ -3490,6 +3525,7 @@ def library_stats(db: sqlite3.Connection) -> dict:
         "texts": totals["texts"], "characters": totals["chars"], "categories": categories,
         "genre_count": int(genre_count),
         "genres": genres,
+        "classified_texts": sum(int(g["count"]) for g in genres),
         "ranked_texts": ranked, "unranked_texts": max(0, totals["texts"] - ranked),
         "difficulties": difficulties, "active_sessions": active,
     }
