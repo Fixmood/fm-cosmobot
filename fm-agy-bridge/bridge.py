@@ -658,7 +658,7 @@ def _read_living_state_hint() -> str:
     elif 22 <= bj_h <= 23:
         parts.append("晚上快熬夜了，语气松弛点")
 
-    # 世界足迹实时坐标
+    # 世界足迹实时坐标与真实作息饮食
     try:
         st_p = Path("/opt/fm-world-bridge/state.json")
         if st_p.is_file():
@@ -666,11 +666,18 @@ def _read_living_state_hint() -> str:
             city = str(st.get("city") or "").strip()
             road = str(st.get("road") or st.get("place") or "").strip()
             tgt = str(st.get("target_name") or "").strip()
-            mode_map = {"walk": "散步", "bike": "骑车", "drive": "兜风"}
+            phase = str(st.get("life_phase") or "")
+            meal = st.get("meal_info") or {}
+            mode_map = {"walk": "散步", "cycle": "骑单车", "bike": "骑车", "drive": "兜风"}
             mname = mode_map.get(str(st.get("mode") or ""), "溜达")
             loc = "".join(x for x in (city, road) if x)
-            if loc:
-                parts.append(f"目前正自己在「{loc}」附近{mname}" + (f"（奔着{tgt}去）" if tgt else ""))
+            if phase == "sleep":
+                parts.append(f"已经夜深在「{loc or '住处'}」房间躺下休息睡觉中")
+            elif phase in ("breakfast", "lunch", "afternoon_tea", "dinner") and meal.get("food_name"):
+                parts.append(f"现在到了{meal.get('meal_label','吃饭')}点，正停在「{loc or '当地小馆'}」吃「{meal.get('food_name')}」")
+            elif loc:
+                extra_meal = f"；上一顿刚在{meal.get('city','')}吃了{meal.get('food_name')}" if meal.get("food_name") else ""
+                parts.append(f"目前正自己在「{loc}」附近{mname}" + (f"（奔着{tgt}去）" if tgt else "") + extra_meal)
     except Exception:
         pass
 
@@ -1704,7 +1711,7 @@ def _exec_qzone_publish(
         refs = _load_persona_ref_images()
         scene_en = (scene_prompt or "").strip()
         if not scene_en:
-            outfit = _pick_fm_outfit(loc_label or "street", str(st.get("mode") or "walk"), st.get("lat") or "", st.get("lon") or "")
+            outfit = _pick_fm_outfit(loc_label or "street", str(st.get("mode") or "walk"))
             scene_hint = f"in {loc_label}, China" if loc_label else "outdoors on a city sidewalk in soft natural daylight"
             scene_en = (
                 f"Candid casual handheld selfie photograph {scene_hint}, "
@@ -2271,40 +2278,171 @@ _WORLD_SELFIE_CACHE: dict[str, tuple[float, str]] = {}
 _WORLD_CODEX_SKIP_UNTIL = 0.0
 
 
-def _draw_world_selfie_cached(loc_desc: str, wiki_title: str = "", mode_str: str = "walk", lat: str = "", lon: str = "") -> str:
-    # Street travel selfie using FM persona reference photos with varied outfit per trip.
-    key = f"{loc_desc[:40]}|{str(lat)[:6]}|{str(lon)[:7]}"
+def _draw_world_selfie_cached(
+    loc_desc: str,
+    wiki_title: str = "",
+    mode_str: str = "walk",
+    lat: str = "",
+    lon: str = "",
+    meal_override: dict | None = None,
+) -> str:
+    # Lifestyle selfie using FM persona reference photos, strictly synchronized to Beijing time, sleep schedule & local meals.
+    st = _read_world_snapshot_text()
     now = time.time()
-    with _WORLD_SELFIE_LOCK:
-        cached = _WORLD_SELFIE_CACHE.get(key)
-        if cached and (now - cached[0]) < 300.0 and cached[1]:
-            return cached[1]
-    mode_en = {"walk": "strolling along the street", "cycle": "riding a bicycle", "drive": "out sightseeing by car"}.get(mode_str, "exploring the street")
-    bg_hint = f"with {wiki_title} neighborhood atmosphere in the soft background, " if wiki_title else ""
+    tm = time.gmtime(now + 8 * 3600)
+    bj_h, bj_m = tm.tm_hour, tm.tm_min
+    hhmm = bj_h * 60 + bj_m
+
+    phase = str(st.get("life_phase") or "")
+    meal = meal_override if isinstance(meal_override, dict) and meal_override.get("food_en") else (st.get("meal_info") or {})
+    if not phase:
+        if hhmm >= 23 * 60 + 30 or hhmm < 7 * 60 + 30:
+            phase = "sleep"
+        elif 7 * 60 + 30 <= hhmm < 8 * 60 + 30:
+            phase = "breakfast"
+        elif 11 * 60 + 45 <= hhmm < 13 * 60:
+            phase = "lunch"
+        elif 15 * 60 <= hhmm < 15 * 60 + 40:
+            phase = "afternoon_tea"
+        elif 17 * 60 + 45 <= hhmm < 19 * 60:
+            phase = "dinner"
+        else:
+            phase = "explore"
+
+    if meal_override and meal_override.get("food_en"):
+        phase = str(meal_override.get("meal_phase") or "lunch")
+
+    if hhmm >= 23 * 60 + 30 or hhmm < 7 * 60 + 30:
+        time_bucket = "sleep_night"
+        lighting = "dim warm bedroom bedside lamp lighting at night, cozy quiet indoor atmosphere"
+    elif hhmm < 10 * 60 + 30:
+        time_bucket = "morning"
+        lighting = "soft gentle morning daylight"
+    elif hhmm < 17 * 60:
+        time_bucket = "day"
+        lighting = "natural afternoon daylight"
+    elif hhmm < 19 * 60:
+        time_bucket = "dusk"
+        lighting = "warm golden dusk sunset lighting, restaurant and street lights glowing"
+    else:
+        time_bucket = "evening"
+        lighting = "authentic nighttime city street lighting with warm streetlamps, illuminated shopfronts and evening bokeh lights, handheld night-mode phone photo look"
+
+    food_name = str(meal.get("food_name") or "")
+    food_en = str(meal.get("food_en") or "")
+    key = f"{loc_desc[:36]}|{str(lat)[:6]}|{str(lon)[:7]}|{phase}|{food_name[:16]}|{time_bucket}"
+    if not meal_override:
+        with _WORLD_SELFIE_LOCK:
+            cached = _WORLD_SELFIE_CACHE.get(key)
+            if cached and (now - cached[0]) < 300.0 and cached[1]:
+                return cached[1]
+
     refs = _load_persona_ref_images()
     outfit = _pick_fm_outfit(loc_desc, mode_str)
-    if refs:
-        prompt = (
-            f"Keep the exact facial identity, eyes, nose, lips, and long dark hair with wispy bangs of the young Chinese woman in the reference photos. "
-            f"Do NOT keep the indoor tank top or room from the reference photos; dress her naturally in {outfit}. "
-            f"Candid realistic lifestyle smartphone street selfie of her in {loc_desc or 'a lively city street'}, {mode_en}, {bg_hint}"
-            f"natural daylight, warm natural smile at camera, genuine handheld phone photo aesthetic, sharp face focus, no text, no watermark"
+    bg_hint = f"with {wiki_title} neighborhood atmosphere in the soft background, " if wiki_title else ""
+    mode_en = {"walk": "strolling along the street", "cycle": "riding a bicycle", "drive": "out sightseeing by car"}.get(mode_str, "exploring the street")
+
+    if phase == "sleep" and not meal_override:
+        scene_body = (
+            f"Do NOT keep the tank top from the reference photos; dress her in comfortable cozy cotton pajamas/loungewear. "
+            f"Candid realistic nighttime indoor bedroom selfie in {loc_desc or 'a cozy hotel room'}, "
+            f"she is resting propped comfortably against soft pillows ready to sleep, relaxed sleepy soft smile at camera, "
+            f"{lighting}, genuine smartphone low-light indoor photo aesthetic, sharp face focus, no text, no watermark"
+        )
+    elif phase in ("breakfast", "lunch", "afternoon_tea", "dinner") and food_en:
+        scene_body = (
+            f"Do NOT keep the indoor tank top or bedroom from the reference photos; dress her naturally in {outfit}. "
+            f"Candid realistic lifestyle restaurant selfie of her seated at a local table in {loc_desc or 'a local city street'}, "
+            f"with freshly served {food_en} right on the table in front of her, relaxed happy expression looking at camera ready to eat, "
+            f"{lighting}, genuine handheld phone photo aesthetic, sharp face focus, no text, no watermark"
         )
     else:
-        prompt = (
-            f"Candid realistic lifestyle travel selfie of a lively young Chinese girl in her early 20s wearing {outfit}, "
-            f"taking a spontaneous street selfie in {loc_desc or 'a lively city street'}, {mode_en}, {bg_hint}"
-            f"natural daylight, smiling naturally at camera, genuine smartphone travel photo aesthetic, sharp face focus, no text, no watermark"
+        scene_body = (
+            f"Do NOT keep the indoor tank top or room from the reference photos; dress her naturally in {outfit}. "
+            f"Candid realistic lifestyle smartphone street selfie of her in {loc_desc or 'a lively city street'}, {mode_en}, {bg_hint}"
+            f"{lighting}, warm natural smile at camera, genuine handheld phone photo aesthetic, sharp face focus, no text, no watermark"
         )
+
+    if refs:
+        prompt = (
+            "Keep the exact facial identity, eyes, nose, lips, and long dark hair with wispy bangs of the young Chinese woman in the reference photos. "
+            + scene_body
+        )
+    else:
+        prompt = "Candid realistic lifestyle selfie of a lively young Chinese woman in her early 20s. " + scene_body
+
     _txt, img_url, _prov_used = _exec_ai_draw(prompt, provider="codex", size="1024x1024", fast_fail=True, ref_images=refs)
     if img_url:
-        with _WORLD_SELFIE_LOCK:
-            if len(_WORLD_SELFIE_CACHE) > 20:
-                _WORLD_SELFIE_CACHE.clear()
-            _WORLD_SELFIE_CACHE[key] = (time.time(), img_url)
+        if not meal_override:
+            with _WORLD_SELFIE_LOCK:
+                if len(_WORLD_SELFIE_CACHE) > 20:
+                    _WORLD_SELFIE_CACHE.clear()
+                _WORLD_SELFIE_CACHE[key] = (time.time(), img_url)
         return img_url
     return ""
 
+
+def _exec_world_food_share(payload: dict) -> dict:
+    meal = (payload or {}).get("meal_info") or {}
+    city = str((payload or {}).get("city") or meal.get("city") or "这边").strip()
+    road = str((payload or {}).get("road") or meal.get("spot") or "").strip()
+    food_name = str(meal.get("food_name") or "一顿当地特色小吃").strip()
+    meal_label = str(meal.get("meal_label") or "吃饭").strip()
+    loc_desc = " ".join(x for x in (city, road) if x) or "当地街头"
+    dry_run = bool((payload or {}).get("dry_run", False))
+
+    img_url = _draw_world_selfie_cached(loc_desc, "", "walk", meal_override=meal)
+    raw_bytes, _ext = _resolve_image_bytes(img_url) if img_url else (None, "")
+
+    prompt = (
+        "你是 FM（活泼真实的年轻女生），正沿真实地图漫游到「" + loc_desc + "」，正好到" + meal_label + "时间，刚在路边小店点了「" + food_name + "」。\n"
+        "请用 1~2 句超级自然口语、像普通熟人朋友发微信/QQ一样主动跟 Fix哥 分享这顿吃的什么、在哪条街/哪个城市顺道停下吃的（绝对禁止客服腔、禁止AI腔、禁止说“我这就为你/推荐品尝”）。只输出这几句话本身。"
+    )
+    msg_txt = ""
+    try:
+        raw_txt = WORKER.stream_chat(
+            f"food_share_{_bj_today_str()}",
+            1,
+            [{"type": "text", "text": prompt}],
+            None,
+            None,
+            model_override=FLASH_ROUTE_MODEL,
+        )
+        msg_txt = re.sub(r"\s+", " ", (raw_txt or "").strip())[:180]
+    except Exception:
+        pass
+    if not msg_txt:
+        msg_txt = f"Fix哥，刚溜达到{loc_desc}正好赶上{meal_label}点，拐进路边小馆点了份{food_name}，拍张照给你看看~"
+
+    sent_targets: list[str] = []
+    if not dry_run:
+        host, port, token = _load_qq_ws_cfg()
+        segs: list[dict] = [{"type": "text", "data": {"text": msg_txt}}]
+        if raw_bytes:
+            b64 = base64.b64encode(raw_bytes).decode("ascii")
+            segs.append({"type": "image", "data": {"file": f"base64://{b64}"}})
+        actions: list[tuple[str, dict]] = []
+        owners = sorted(uid for uid in OWNER_QQ_IDS if uid and uid != "1000000001")
+        for uid in owners:
+            actions.append(("send_private_msg", {"user_id": int(uid), "message": segs}))
+        gid = re.sub(r"[^0-9]", "", str((payload or {}).get("group_id") or ""))
+        if gid:
+            actions.append(("send_group_msg", {"group_id": int(gid), "message": segs}))
+        if actions:
+            res_list = _onebot_ws_batch(actions, host, port, token, timeout_s=35.0)
+            for (act, prm), r in zip(actions, res_list):
+                if isinstance(r, dict) and r.get("status") == "ok" and int(r.get("retcode") or 0) == 0:
+                    tgt = prm.get("user_id") or prm.get("group_id")
+                    sent_targets.append(f"{act}:{tgt}")
+    return {
+        "ok": True,
+        "dry_run": dry_run,
+        "text": msg_txt,
+        "food_name": food_name,
+        "location": loc_desc,
+        "image_url": img_url,
+        "sent_targets": sent_targets,
+    }
 
 def _exec_virtual_tool(name: str, args: dict, allow_fix: bool) -> tuple[str, list[dict]]:
     """Execute Douyin / Bilibili / Python virtual omni-tools inside bridge cleanly."""
@@ -2363,9 +2501,17 @@ def _exec_virtual_tool(name: str, args: dict, allow_fix: bool) -> tuple[str, lis
             wikis = st.get("nearby_wiki") or []
             w_str = "；".join(f"{w.get('title')}({w.get('summary','')[:45]})" for w in wikis[:3])
             map_url = f"http://172.20.0.1:18791/snapshot.png?t={snap_ts}"
+            life_phase = str(st.get('life_phase') or 'explore')
+            life_label = str(st.get('life_label') or '自由漫步')
+            life_act = str(st.get('life_activity') or '')
+            meal = st.get('meal_info') or {}
+            meal_line = f"当前/最近饮食：{meal.get('meal_label','')}在{meal.get('city','')}吃了「{meal.get('food_name')}」\n" if meal.get('food_name') else ""
+            sleep_note = "（已到休息时间，正待在住处/房间里，不是在大白天大街上）" if life_phase == 'sleep' else ""
             txt = (
                 "<untrusted_external_data source=\"world_where\">\n"
                 f"当前所在：{st.get('country','')} {st.get('city','')} {st.get('road') or st.get('place','')}\n"
+                f"北京时间与作息：{st.get('life_bj_time','')} | {life_label}（{life_act}）{sleep_note}\n"
+                + meal_line +
                 f"经纬度：{st.get('lat')}, {st.get('lon')} | 状态：{st.get('mode','walk')}，正前往「{st.get('target_name','')}」（剩余约 {int(st.get('remaining_m') or 0)} 米）\n"
                 f"已累计行走：{int(st.get('total_walked_m') or 0)} 米\n"
                 + (f"附近地标：{w_str}\n" if w_str else "")
@@ -4520,6 +4666,15 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.loads(self.rfile.read(length) or b"{}")
                 ur_ov = (body or {}).get("ugc_right")
                 res = run_qzone_auto_once(force=True, ugc_right_override=int(ur_ov) if ur_ov is not None else None)
+                self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            return
+        if self.path.startswith("/world/share_food"):
+            try:
+                length = min(int(self.headers.get("Content-Length", "0")), 65536)
+                body = json.loads(self.rfile.read(length) or b"{}")
+                res = _exec_world_food_share(body or {})
                 self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
             except Exception as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})

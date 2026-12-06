@@ -59,10 +59,11 @@ PRESET_SPOTS = [
 
 _DEFAULT_CONFIG = {
     "enabled": True,
+    "schedule_enabled": True,
     "mode": "walk",         # walk(4.8km/h) / cycle(14km/h) / drive(24km/h)
     "step_interval_sec": 45,
     "auto_next_route": True,
-    "auto_share_enabled": False,
+    "auto_share_enabled": True,
     "auto_share_group_id": "",
     "auto_share_daily_limit": 2,
     "auto_share_date": "",
@@ -759,6 +760,282 @@ def _format_arrival_note(st: dict, arrived: bool) -> tuple[str, dict]:
     return note, wiki0
 
 
+
+# ══════════════════════════════════════════════════════════════════════
+# 真人作息日程 + 各地区特色美食打卡库
+# ══════════════════════════════════════════════════════════════════════
+
+LIFE_SCHEDULE_SLOTS = [
+    {"phase": "sleep",         "window": "23:30-07:30", "label": "夜间休息睡觉",   "activity": "在当地住处睡着了"},
+    {"phase": "breakfast",     "window": "07:30-08:30", "label": "吃早饭",         "activity": "停下找早点摊吃早饭"},
+    {"phase": "explore",       "window": "08:30-11:45", "label": "上午溜达逛街",   "activity": "沿街散步看风景"},
+    {"phase": "lunch",         "window": "11:45-13:00", "label": "吃午饭",         "activity": "找家当地馆子吃午饭"},
+    {"phase": "explore",       "window": "13:00-15:00", "label": "午后晃悠",       "activity": "午后到处逛逛"},
+    {"phase": "afternoon_tea", "window": "15:00-15:40", "label": "下午吃点心歇脚", "activity": "找家街角小店吃点心喝茶"},
+    {"phase": "explore",       "window": "15:40-17:45", "label": "傍晚兜风",       "activity": "傍晚沿着街道继续逛"},
+    {"phase": "dinner",        "window": "17:45-19:00", "label": "吃晚饭",         "activity": "坐下来吃当地特色晚饭"},
+    {"phase": "explore",       "window": "19:00-23:30", "label": "夜间溜达",       "activity": "看看夜色顺道准备回住处"},
+]
+
+_CITY_CUISINE_DB = {
+    "杭州": {
+        "breakfast": [("油条葱包桧配热豆浆", "crispy scallion flatbread congbaohui and a bowl of hot soy milk in a cozy Hangzhou breakfast shop"), ("小笼包配小馄饨", "steaming pork xiaolongbao and clear wonton soup on a Hangzhou breakfast stall table")],
+        "lunch": [("一碗热气腾腾的杭帮片儿川", "a steaming bowl of Hangzhou Pian'erchuan noodle soup with pickled mustard greens, sliced pork, and bamboo shoots"), ("东坡焖肉配米饭与时蔬", "glossy braised Dongpo pork belly with steamed rice in an authentic Hangzhou restaurant")],
+        "afternoon_tea": [("桂花定胜糕配现泡龙井茶", "delicate Hangzhou osmanthus Dingsheng rice cake and a glass cup of Longjing green tea"), ("现炸吴山酥油饼配桂花藕粉", "crispy layered pastry and a warm bowl of sweet osmanthus lotus root starch")],
+        "dinner": [("西湖醋鱼配龙井虾仁", "traditional Hangzhou West Lake fish in sweet vinegar glaze and stir-fried shrimp with tea leaves"), ("老鸭煲配片儿川面", "rich simmering Hangzhou old duck pot and home-style greens on a warm dinner table")],
+    },
+    "昆明": {
+        "breakfast": [("热腾腾的小锅米线配油条", "steaming Yunnan spicy small-pot rice noodles in a copper bowl with braised pork and crispy youtiao"), ("现烤鲜花饼配豆浆", "flaky freshly baked Yunnan rose flower pastries and a warm cup of soy milk")],
+        "lunch": [("地道过桥米线", "traditional Kunming crossing-the-bridge rice noodles with rich broth and colorful side plates"), ("野生菌汽锅鸡", "authentic Yunnan steam-pot chicken soup with wild mushrooms on a wooden table")],
+        "afternoon_tea": [("烧饵块卷油条配木瓜水", "grilled Yunnan rice flatbread wrapped around crispy dough and chilled papaya jelly dessert"), ("玫瑰奶白酒配烤乳扇", "roasted Yunnan milk fan cheese sticks and sweet rose fermented milk drink")],
+        "dinner": [("菌子铜锅焖饭配宜良烤鸭", "fragrant Yunnan wild mushroom rice pot and crispy roasted duck in a bustling Kunming eatery"), ("酸笋老鸭火锅", "bubbling sour bamboo shoot duck hotpot with fresh dipping herbs in Kunming")],
+    },
+    "大理": {
+        "breakfast": [("巍山耙肉饵丝", "steaming Dali braised pork er'si rice noodles in rich savory broth at a local morning stall"), ("破酥粑粑配鲜奶", "flaky golden Dali pastry flatbread with hot local milk")],
+        "lunch": [("酸辣鱼配白族砂锅菜", "Yunnan Dali sour-spicy Erhai style fish stew with tofu and fresh herbs"), ("凉鸡米线配烤乳扇", "chilled shredded chicken rice noodles with sweet chili dressing and grilled milk cheese")],
+        "afternoon_tea": [("现烤玫瑰乳扇沙琪玛配普洱茶", "crispy toasted milk fan strips drizzled with rose jam beside a cup of Pu'er tea"), ("古城冰粉配烤饵块", "chilled brown sugar bingfen jelly with roasted rice cake at a sunny Dali street cafe")],
+        "dinner": [("大理菌菇土鸡火锅", "steaming Dali wild mushroom chicken hotpot on a cozy stone table"), ("白族黄焖鸡配海菜花汤", "savory Dali braised chicken with local vegetables in a courtyard restaurant")],
+    },
+    "成都": {
+        "breakfast": [("红油钟水饺配甜水面", "hand-folded Sichuan Zhong dumplings in aromatic chili oil with chewy sweet-spicy noodles"), ("老麻抄手配蛋烘糕", "steaming Sichuan spicy wontons and crispy folded egg pancake")],
+        "lunch": [("红亮冒菜配冰粉", "bubbling spicy Chengdu maocai bowl with beef slices and lotus root alongside cool bingfen jelly"), ("担担面配蒜泥白肉", "authentic Chengdu dandan noodles with minced pork and chili oil")],
+        "afternoon_tea": [("红糖糍粑配竹叶青盖碗茶", "crispy golden brown-sugar glutinous rice cakes beside a covered porcelain teacup"), ("冰粉凉糕配三大炮", "cool sweet bingfen jelly and roasted soybean mochi balls at a Chengdu teahouse")],
+        "dinner": [("地道牛油九宫格火锅", "rich simmering Sichuan spicy beef tallow hotpot with dipping sesame oil bowls"), ("麻婆豆腐配回锅肉", "sizzling mapo tofu and wok-fried twice-cooked pork with steamed rice")],
+    },
+    "重庆": {
+        "breakfast": [("豌杂重庆小面", "steaming Chongqing noodles topped with savory yellow peas and spicy meat sauce"), ("油茶配熨斗糕", "warm spiced Chongqing rice-flour gruel topped with crunchy fried noodles")],
+        "lunch": [("毛血旺配辣子鸡", "fiery Chongqing maoxuewang stew and crispy chili chicken in a lively street eatery"), ("碗碗肥肠面", "rich Chongqing braised intestine noodles in aromatic chili broth")],
+        "afternoon_tea": [("老街红糖冰粉配糍粑块", "icy Chongqing brown-sugar jelly loaded with hawthorn flakes and peanuts"), ("现炸小酥肉配酸梅汤", "golden crispy spiced pork strips and chilled plum juice")],
+        "dinner": [("老巷子九宫格火锅", "steaming Chongqing nine-grid spicy hotpot with crisp tripe and duck intestine"), ("江湖尖椒鸡配豆花", "wok-tossed Chongqing chili chicken and tender tofu pudding")],
+    },
+    "西安": {
+        "breakfast": [("现打腊汁肉夹馍配胡辣汤", "crispy baked Xi'an roujiamo pork flatbread sandwich and thick peppery hot soup"), ("甑糕配豆腐脑", "warm sticky sweet jujube rice cake zenggao and savory tofu pudding")],
+        "lunch": [("宽面biangbiang油泼面", "wide hand-pulled Xi'an biangbiang noodles sizzling with chili oil and garlic"), ("羊肉泡馍配糖蒜", "rich hearty Xi'an lamb soup with hand-torn flatbread")],
+        "afternoon_tea": [("桂花凉糕配冰峰汽水", "chilled osmanthus sticky rice cake and classic orange soda in a Xi'an alley"), ("现烤黄桂柿子饼", "golden sweet persimmon fritter cake on a cozy street snack table")],
+        "dinner": [("葫芦鸡配三秦套餐", "crispy-skinned Xi'an gourd chicken and cold rice noodles on a lively dinner table"), ("铁锅炖牛腩配蒜香烤馍", "bubbling spiced beef brisket stew and roasted flatbread")],
+    },
+    "广州": {
+        "breakfast": [("拉布鲜虾肠粉配艇仔粥", "silky Cantonese steamed rice rolls with shrimp and a hot bowl of Sampan congee"), ("早茶虾饺皇配干蒸烧卖", "bamboo baskets of translucent har gow shrimp dumplings and siu mai at a Cantonese dim sum table")],
+        "lunch": [("蜜汁叉烧烧鹅双拼饭", "glossy Cantonese roast goose and honey BBQ pork over steamed rice with greens"), ("云吞竹升面", "springy Cantonese wonton egg noodles in clear golden broth")],
+        "afternoon_tea": [("双皮奶配现烤菠萝油", "creamy Cantonese double-skin milk pudding and warm buttered pineapple bun"), ("杨枝甘露配姜撞奶", "chilled mango pomelo sago dessert in a classic Guangzhou sweet shop")],
+        "dinner": [("老火煲仔饭配啫啫鸡煲", "sizzling Cantonese claypot rice with crispy crust and sizzling ginger chicken pot"), ("清蒸海鱼配白切鸡", "tender Cantonese poached chicken with ginger-scallion oil and steamed greens")],
+    },
+    "北京": {
+        "breakfast": [("糖油饼配豆腐脑焦圈", "crispy golden Beijing sweet fried dough cake with savory tofu pudding and fried rings"), ("驴打滚配老北京豆汁儿小米粥", "millet porridge and classic Beijing sweet rolled sticky rice snacks")],
+        "lunch": [("老北京炸酱面配拍黄瓜", "hand-pulled Beijing zhajiangmian noodles with rich fermented soybean pork sauce and julienned veggies"), ("卤煮火烧配蒜汁", "authentic steaming Beijing braised pork offal stew with flatbread in an old hutong shop")],
+        "afternoon_tea": [("老字号艾窝窝配茉莉花茶", "classic Beijing steamed sweet rice balls and fragrant jasmine tea"), ("奶油炸糕配杏仁茶", "puffy golden cream-fried pastry with warm almond tea")],
+        "dinner": [("老北京铜锅涮肉", "steaming Beijing copper-pot lamb shabu-shabu with sesame dipping sauce"), ("果木烤鸭卷饼", "glossy sliced Peking roast duck with thin pancakes and scallions")],
+    },
+    "上海": {
+        "breakfast": [("四大金刚大饼油条配咸豆浆", "crispy Shanghai sesame flatbread wrapped with youtiao and a savory bowl of soy milk"), ("生煎包配咖喱牛肉粉丝汤", "pan-fried juicy Shanghai shengjianbao buns with crispy sesame bottoms and beef noodle soup")],
+        "lunch": [("浓油赤酱响油鳝丝配排骨年糕", "classic Shanghai fried pork cutlet over chewy rice cakes with sweet-savory sauce"), ("鲜肉大馄饨配葱油拌面", "fragrant Shanghai scallion-oil noodles and plump pork wonton soup")],
+        "afternoon_tea": [("国际饭店蝴蝶酥配冰拿铁", "crispy golden butterfly palmier pastry and iced latte at a cozy Shanghai street cafe"), ("鲜肉月饼配桂花乌龙", "flaky warm savory pork mooncake and osmanthus oolong tea")],
+        "dinner": [("本帮红烧肉配腌笃鲜", "rich glistening Shanghai braised pork belly and bamboo shoot soup on a warm bistro table"), ("蟹粉豆腐配清炒虾仁", "silky crab-roe tofu stew and delicate stir-fried river shrimp")],
+    },
+    "长沙": {
+        "breakfast": [("热腾腾的长沙扁粉肉丝码", "steaming Hunan flat rice noodles topped with braised shredded pork and chopped pickled chili"), ("葱油粑粑配糖油粑粑", "golden crispy fried scallion ring cakes and sweet caramel rice cakes")],
+        "lunch": [("辣椒炒肉配擂辣椒皮蛋", "wok-seared Hunan chili stir-fried pork with crushed green chili and century egg"), ("臭豆腐配大碗猪脚饭", "crispy black Changsha stinky tofu drizzled with spicy garlic sauce")],
+        "afternoon_tea": [("现摇幽兰拿铁配臭豆腐小食", "tall iced tea topped with whipped cream and chopped pecans alongside Changsha street snacks"), ("紫苏桃子姜配老酸奶", "tart sweet perilla pickled peaches and thick yogurt")],
+        "dinner": [("口味小龙虾配剁椒鱼头", "steaming platter of spicy Changsha crayfish and steamed fish head with chopped red chilies"), ("湘西小黄牛火锅", "bubbling spicy Hunan beef hotpot with fresh dipping bowls")],
+    },
+    "南宁": {
+        "breakfast": [("现煮老友粉配油条", "steaming Nanning Laoyou rice noodles with sour bamboo shoots, fermented black beans, and pork"), ("生料粉配甜豆浆", "fresh pork slice rice noodle soup in a bustling Guangxi breakfast shop")],
+        "lunch": [("老友炒粉配柠檬鸭", "wok-tossed Guangxi Laoyou fried rice noodles and tangy pickled lemon braised duck"), ("卷筒粉配黄皮酱", "silky rolled rice sheets topped with minced meat and fragrant wampee sauce")],
+        "afternoon_tea": [("冰爽老盐黄皮水配槐花粉", "chilled salted wampee lime cooler and sweet traditional Guangxi rice dessert"), ("酸嘢拼盘配芒果椰奶冻", "colorful pickled mango and pineapple street snacks with chilled coconut pudding")],
+        "dinner": [("老友猪杂锅配烧烤", "bubbling Nanning Laoyou pork offal hotpot with crisp local greens"), ("柠檬鸭配老友田螺煲", "aromatic Guangxi lemon duck and spicy snail stew")],
+    },
+    "东京": {
+        "breakfast": [("日式松饼配手冲咖啡", "fluffy Japanese cafe pancakes with butter and pour-over coffee in Tokyo"), ("玉子烧饭团配味增汤", "warm folded tamagoyaki omelette, rice ball, and miso soup")],
+        "lunch": [("浓厚豚骨拉面配溏心蛋", "steaming bowl of rich Tokyo tonkotsu ramen with chashu pork and soft-boiled egg"), ("现炸猪排定食", "crispy golden Japanese tonkatsu pork cutlet set with shredded cabbage")],
+        "afternoon_tea": [("宇治抹茶芭菲配草莓大福", "tall matcha parfait and soft strawberry daifuku mochi at a Tokyo sweets shop"), ("现烤鲷鱼烧配冰美式", "warm golden fish-shaped taiyaki pastry and iced coffee")],
+        "dinner": [("炭火日式烧鸟配寿喜锅", "sizzling charcoal-grilled yakitori skewers and warm sukiyaki beef hotpot"), ("海鲜刺身盖饭配味增汤", "fresh colorful sashimi kaisendon rice bowl at a cozy Tokyo counter")],
+    },
+}
+
+_FALLBACK_CUISINE = {
+    "breakfast": [
+        ("热乎的小笼包配鲜豆浆", "steaming bamboo basket of soup dumplings and warm soy milk in a sunlit local breakfast shop"),
+        ("现摊杂粮煎饼配豆花", "crispy freshly made savory Chinese street crepe and warm soft tofu pudding"),
+    ],
+    "lunch": [
+        ("一碗本地招牌汤面配小菜", "a steaming bowl of authentic local handmade noodles with braised toppings and side dishes"),
+        ("街角老店家常两菜一汤", "homestyle stir-fried local dishes and steaming soup on a rustic wooden eatery table"),
+    ],
+    "afternoon_tea": [
+        ("现烤小甜点配冰果茶", "freshly baked local pastry and a tall iced fruit tea at a relaxed street cafe table"),
+        ("冰爽双皮奶配现炸小吃", "creamy milk pudding dessert and warm crispy local street snacks"),
+    ],
+    "dinner": [
+        ("热气腾腾的特色砂锅煲", "a bubbling claypot stew with fresh vegetables and braised meat on a warm evening restaurant table"),
+        ("烟火气十足的本地小炒配热汤", "flavorful local wok-fried specialty dishes and hot soup in a cozy neighborhood restaurant"),
+    ],
+}
+
+
+def _bj_tm(now_ts: float | None = None) -> time.struct_time:
+    return time.gmtime((now_ts if now_ts is not None else time.time()) + 8 * 3600)
+
+
+def _eval_life_schedule(now_ts: float | None = None) -> dict:
+    tm = _bj_tm(now_ts)
+    hhmm = tm.tm_hour * 60 + tm.tm_min
+    today = f"{tm.tm_year:04d}-{tm.tm_mon:02d}-{tm.tm_mday:02d}"
+    time_str = f"{tm.tm_hour:02d}:{tm.tm_min:02d}"
+    if hhmm >= 23 * 60 + 30 or hhmm < 7 * 60 + 30:
+        slot = LIFE_SCHEDULE_SLOTS[0]
+    elif hhmm < 8 * 60 + 30:
+        slot = LIFE_SCHEDULE_SLOTS[1]
+    elif hhmm < 11 * 60 + 45:
+        slot = LIFE_SCHEDULE_SLOTS[2]
+    elif hhmm < 13 * 60:
+        slot = LIFE_SCHEDULE_SLOTS[3]
+    elif hhmm < 15 * 60:
+        slot = LIFE_SCHEDULE_SLOTS[4]
+    elif hhmm < 15 * 60 + 40:
+        slot = LIFE_SCHEDULE_SLOTS[5]
+    elif hhmm < 17 * 60 + 45:
+        slot = LIFE_SCHEDULE_SLOTS[6]
+    elif hhmm < 19 * 60:
+        slot = LIFE_SCHEDULE_SLOTS[7]
+    else:
+        slot = LIFE_SCHEDULE_SLOTS[8]
+    return {
+        **slot,
+        "today": today,
+        "bj_time": time_str,
+        "is_meal": slot["phase"] in ("breakfast", "lunch", "afternoon_tea", "dinner"),
+        "is_sleep": slot["phase"] == "sleep",
+    }
+
+
+def _pick_local_food(city: str, road: str, phase: str) -> dict:
+    p = phase if phase in ("breakfast", "lunch", "afternoon_tea", "dinner") else "lunch"
+    c = (city or "").strip()
+    matched_city = ""
+    pool = None
+    for k, db in _CITY_CUISINE_DB.items():
+        if k in c or k in (road or ""):
+            matched_city = k
+            pool = db.get(p)
+            break
+    if not pool:
+        pool = _FALLBACK_CUISINE.get(p, _FALLBACK_CUISINE["lunch"])
+    dish_zh, dish_en = random.choice(pool)
+    return {
+        "meal_phase": p,
+        "meal_label": {"breakfast": "早饭", "lunch": "午饭", "afternoon_tea": "下午茶", "dinner": "晚饭"}.get(p, "吃饭"),
+        "food_name": dish_zh,
+        "food_en": dish_en,
+        "city": c or matched_city or "当地",
+        "spot": (road or "").strip(),
+        "ts": time.time(),
+        "time_str": time.strftime("%m-%d %H:%M", _bj_tm()),
+    }
+
+
+def _trigger_food_share_async(st: dict, force: bool = False) -> None:
+    def _send():
+        try:
+            cfg = _load_cfg()
+            if not force and not cfg.get("auto_share_enabled", True):
+                return
+            payload = {
+                "city": st.get("city", ""),
+                "road": st.get("road") or st.get("place") or "",
+                "meal_info": st.get("meal_info") or {},
+                "group_id": str(cfg.get("auto_share_group_id") or "").strip(),
+                "force": bool(force),
+            }
+            req = urllib.request.Request(
+                "http://172.20.0.1:18788/world/share_food",
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            urllib.request.urlopen(req, timeout=110.0).read()
+        except Exception as exc:
+            print(f"[world-food-share] err: {exc}", flush=True)
+    threading.Thread(target=_send, daemon=True).start()
+
+
+def _sync_life_schedule(st: dict, cfg: dict) -> tuple[bool, bool]:
+    """Update life_phase & meal_info. Returns (is_paused_for_rest_or_meal, entered_new_meal)."""
+    life = _eval_life_schedule()
+    st["schedule_slots"] = LIFE_SCHEDULE_SLOTS
+    if not cfg.get("schedule_enabled", True):
+        st["life_phase"] = "explore"
+        st["life_label"] = "24h 自由漫步"
+        st["life_window"] = ""
+        st["life_activity"] = "自由沿路网漫步中"
+        st["life_bj_time"] = life["bj_time"]
+        return False, False
+
+    prev_phase = str(st.get("life_phase") or "")
+    st["life_phase"] = life["phase"]
+    st["life_label"] = life["label"]
+    st["life_window"] = life["window"]
+    st["life_activity"] = life["activity"]
+    st["life_bj_time"] = life["bj_time"]
+
+    meal_key = f"{life['today']}:{life['phase']}"
+    entered_new_meal = False
+    if life["is_meal"]:
+        cur_meal = st.get("meal_info") or {}
+        if str(cur_meal.get("meal_key") or "") != meal_key:
+            meal = _pick_local_food(st.get("city", "") or st.get("display", ""), f"{st.get('road') or st.get('place') or ''} {st.get('display','')}", life["phase"])
+            meal["meal_key"] = meal_key
+            st["meal_info"] = meal
+            entered_new_meal = True
+            _append_diary({
+                "id": f"w_{int(time.time() * 1000)}",
+                "ts": time.time(),
+                "time_str": meal["time_str"],
+                "city": st.get("city", ""),
+                "road": st.get("road", ""),
+                "place": st.get("place", ""),
+                "lat": st.get("lat"),
+                "lon": st.get("lon"),
+                "wiki_title": "",
+                "wiki_img": "",
+                "note": f"到了{meal['meal_label']}点，在{st.get('city','')}{st.get('road') or '街边'}歇脚点了{meal['food_name']}",
+                "mode": st.get("mode", cfg.get("mode", "walk")),
+                "walked_m": 0.0,
+                "source": f"meal:{life['phase']}",
+            })
+            st["last_diary_at"] = time.time()
+    elif life["is_sleep"] and prev_phase != "sleep":
+        _append_diary({
+            "id": f"w_{int(time.time() * 1000)}",
+            "ts": time.time(),
+            "time_str": time.strftime("%m-%d %H:%M", _bj_tm()),
+            "city": st.get("city", ""),
+            "road": st.get("road", ""),
+            "place": st.get("place", ""),
+            "lat": st.get("lat"),
+            "lon": st.get("lon"),
+            "wiki_title": "",
+            "wiki_img": "",
+            "note": f"夜深了（{life['bj_time']}），在{st.get('city','') or '当前城市'}{st.get('road') or '住处'}找地儿躺下准备睡觉",
+            "mode": st.get("mode", cfg.get("mode", "walk")),
+            "walked_m": 0.0,
+            "source": "sleep",
+        })
+        st["last_diary_at"] = time.time()
+
+    _save_state(st)
+    if entered_new_meal and cfg.get("auto_share_enabled", True):
+        today = life["today"]
+        if str(cfg.get("auto_share_date") or "") != today:
+            cfg = _save_cfg({"auto_share_date": today, "auto_share_sent_today": 0})
+        sent_n = int(cfg.get("auto_share_sent_today") or 0)
+        lim_n = max(0, int(cfg.get("auto_share_daily_limit") or 2))
+        if sent_n < lim_n:
+            _save_cfg({"auto_share_sent_today": sent_n + 1})
+            _trigger_food_share_async(st, force=False)
+
+    return bool(life["is_sleep"] or life["is_meal"]), entered_new_meal
+
+
 def _step_once(reason: str = "tick") -> dict:
     with _LOCK:
         st = _load_state()
@@ -864,7 +1141,11 @@ def _wander_daemon() -> None:
         cfg = _load_cfg()
         try:
             if cfg.get("enabled", True):
-                _step_once(reason="auto")
+                with _LOCK:
+                    st_cur = _load_state()
+                    paused, _new_meal = _sync_life_schedule(st_cur, cfg)
+                if not paused:
+                    _step_once(reason="auto")
         except Exception as exc:
             print(f"[world-daemon] err: {exc}", flush=True)
         time.sleep(max(15, int(cfg.get("step_interval_sec") or 45)))
@@ -916,6 +1197,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/state":
             st = _load_state()
             cfg = _load_cfg()
+            _sync_life_schedule(st, cfg)
+            st = _load_state()
             with_map = (qs.get("with_map") or ["0"])[0] == "1"
             out = {"ok": True, "state": st, "config": cfg, "presets": PRESET_SPOTS}
             if with_map:
@@ -972,6 +1255,7 @@ class Handler(BaseHTTPRequestHandler):
             arr = search_places(q, limit=5 if multi else 1)
             self._send_json(HTTPStatus.OK, {"ok": bool(arr), "result": (arr[0] if arr else None), "results": arr}, head_only=head_only)
             return
+
 
         if path == "/config":
             self._send_json(HTTPStatus.OK, {"ok": True, "config": _load_cfg()}, head_only=head_only)
@@ -1035,9 +1319,44 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"ok": True, "state": st})
             return
 
+        if path == "/share_food_now":
+            with _LOCK:
+                st_cur = _load_state()
+                cfg_cur = _load_cfg()
+                life = _eval_life_schedule()
+                p = str(body.get("meal_phase") or (life["phase"] if life["is_meal"] else "") or "")
+                if p not in ("breakfast", "lunch", "afternoon_tea", "dinner"):
+                    tm = _bj_tm()
+                    h = tm.tm_hour
+                    p = "breakfast" if h < 10 else ("lunch" if h < 14 else ("afternoon_tea" if h < 17 else "dinner"))
+                meal = _pick_local_food(st_cur.get("city", "") or st_cur.get("display", ""), f"{st_cur.get('road') or st_cur.get('place') or ''} {st_cur.get('display','')}", p)
+                meal["meal_key"] = f"{life['today']}:{p}:manual"
+                st_cur["meal_info"] = meal
+                _save_state(st_cur)
+            try:
+                req_s = urllib.request.Request(
+                    "http://172.20.0.1:18788/world/share_food",
+                    data=json.dumps({
+                        "city": st_cur.get("city", ""),
+                        "road": st_cur.get("road") or st_cur.get("place") or "",
+                        "meal_info": meal,
+                        "group_id": str(cfg_cur.get("auto_share_group_id") or "").strip(),
+                        "force": True,
+                        "dry_run": bool(body.get("dry_run", False)),
+                    }, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_s, timeout=110.0) as resp:
+                    res = json.loads(resp.read().decode("utf-8"))
+                self._send_json(HTTPStatus.OK, res)
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)})
+            return
+
         if path == "/config":
             patch = {}
-            for k in ("enabled", "mode", "step_interval_sec", "auto_next_route", "auto_share_enabled", "auto_share_group_id", "auto_share_daily_limit", "tile_style"):
+            for k in ("enabled", "schedule_enabled", "mode", "step_interval_sec", "auto_next_route", "auto_share_enabled", "auto_share_group_id", "auto_share_daily_limit", "tile_style"):
                 if k in body:
                     patch[k] = body[k]
             new_cfg = _save_cfg(patch)

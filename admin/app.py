@@ -3615,6 +3615,13 @@ class Api(BaseHTTPRequestHandler):
                         data = _world_call("/config", "POST", self.read_json() or {}, timeout=12.0)
                     else:
                         data = _world_call("/config", "GET", timeout=12.0)
+                elif route == "world/share_food":
+                    if self.command != "POST":
+                        method_not_allowed("POST")
+                        return
+                    if not self.require_admin():
+                        return
+                    data = _world_call("/share_food_now", "POST", self.read_json() or {}, timeout=115.0)
                 elif route in ("world/snapshot.png", "world/tile", "world/wiki_img"):
                     if route == "world/snapshot.png":
                         sub = "/snapshot.png"

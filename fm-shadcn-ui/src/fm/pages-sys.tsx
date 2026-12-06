@@ -2781,6 +2781,21 @@ export function WorldPage() {
     }
   }
 
+  const [foodBusy, setFoodBusy] = useState(false)
+  const shareFoodNow = async (dryRun?: boolean) => {
+    setFoodBusy(true)
+    try {
+      const r: any = await fmPost('/api/v2/world/share_food', { dry_run: !!dryRun }, 115000)
+      if (!r?.ok) throw new Error(r?.error || '分享失败')
+      toast.success((dryRun ? '美食预览已生成：' : '已吃好并分享美食：') + (r.food_name || '成功'))
+      loadAll()
+    } catch (e: any) {
+      toast.error('美食分享失败：' + e.message)
+    } finally {
+      setFoodBusy(false)
+    }
+  }
+
   const goTarget = async (destination: string, lat?: number, lon?: number) => {
     setBusy(true)
     setCandidates([])
@@ -2894,6 +2909,11 @@ export function WorldPage() {
             <Button variant={cfg.enabled ? 'default' : 'outline'} size='sm'
               onClick={() => saveCfg({ enabled: !cfg.enabled }, cfg.enabled ? '已暂停自主漫步' : '已恢复自主漫步')}>
               {cfg.enabled ? '自主漫步：运行中' : '自主漫步：已暂停'}
+            </Button>
+            <Button variant={cfg.schedule_enabled !== false ? 'secondary' : 'outline'} size='sm'
+              onClick={() => { saveCfg({ schedule_enabled: cfg.schedule_enabled === false }, cfg.schedule_enabled === false ? '已开启真人作息与三餐' : '已切回 24h 无休漫步'); setTimeout(loadAll, 300) }}>
+              <Clock className='mr-1.5 size-3.5' />
+              {cfg.schedule_enabled !== false ? '真人作息：已开启' : '真人作息：已关闭'}
             </Button>
             <Button variant='outline' size='sm' disabled={busy} onClick={stepNow}>
               <Play className='mr-1.5 size-3.5' />走一步
@@ -3078,8 +3098,14 @@ export function WorldPage() {
                 </div>
 
                 <div className='pointer-events-none absolute top-3 left-3 flex items-center gap-2 rounded-full border bg-background/85 px-3 py-1 text-[11px] text-foreground shadow-sm backdrop-blur-md'>
-                  <span className='size-2 rounded-full bg-emerald-500' />
-                  <span className='font-medium'>{st.target_name ? `前往「${st.target_name}」· 剩 ${Math.round(Number(st.remaining_m || 0))}m` : '自由漫步中'}</span>
+                  <span className={cn('size-2 rounded-full', st.life_phase === 'sleep' ? 'bg-indigo-500' : (['breakfast','lunch','afternoon_tea','dinner'].includes(st.life_phase) ? 'bg-amber-500' : 'bg-emerald-500'))} />
+                  <span className='font-medium'>
+                    {st.life_phase === 'sleep'
+                      ? `💤 ${st.life_label || '夜间休息睡觉'} (${st.life_bj_time || ''})`
+                      : (['breakfast','lunch','afternoon_tea','dinner'].includes(st.life_phase)
+                          ? `🍜 ${st.life_label || '吃饭中'}${st.meal_info?.food_name ? `：${st.meal_info.food_name}` : ''}`
+                          : (st.target_name ? `前往「${st.target_name}」· 剩 ${Math.round(Number(st.remaining_m || 0))}m` : '自由漫步中'))}
+                  </span>
                   <span className='text-muted-foreground font-mono'>{(Number(st.total_walked_m || 0) / 1000).toFixed(2)} km</span>
                 </div>
               </div>
@@ -3088,6 +3114,56 @@ export function WorldPage() {
         </div>
 
         <div className='lg:col-span-4 space-y-4'>
+          <Card>
+            <CardHeader className='pb-2'>
+              <div className='flex items-center justify-between gap-2'>
+                <div>
+                  <CardTitle className='text-sm'>今日作息与各地美食</CardTitle>
+                  <CardDescription className='text-xs'>
+                    北京时间 {st.life_bj_time || '--:--'} · {st.life_label || '漫步中'}
+                  </CardDescription>
+                </div>
+                <Badge variant={st.life_phase === 'sleep' ? 'secondary' : 'default'} className='text-[11px]'>
+                  {st.life_phase === 'sleep' ? '睡觉休息中' : (['breakfast','lunch','afternoon_tea','dinner'].includes(st.life_phase) ? '干饭时间' : '出门溜达')}
+                </Badge>
+              </div>
+            </CardHeader>
+            <CardContent className='space-y-3 text-xs'>
+              <div className='rounded-lg border bg-muted/30 p-2.5 space-y-1.5'>
+                <div className='flex items-center justify-between'>
+                  <span className='text-muted-foreground'>当前/最近吃到的当地美食</span>
+                  <span className='font-mono text-[10px] text-muted-foreground'>今日已分享 {cfg.auto_share_sent_today ?? 0}/{cfg.auto_share_daily_limit ?? 2}</span>
+                </div>
+                <div className='font-medium text-foreground'>
+                  {st.meal_info?.food_name ? `${st.meal_info.city || st.city || ''} · ${st.meal_info.food_name}` : '暂未开饭（到饭点或点下方按钮立即解锁当地美食）'}
+                </div>
+                <div className='flex flex-wrap items-center gap-2 pt-1'>
+                  <Button size='sm' variant={cfg.auto_share_enabled !== false ? 'secondary' : 'outline'} className='h-7 text-[11px]'
+                    onClick={() => saveCfg({ auto_share_enabled: cfg.auto_share_enabled === false }, cfg.auto_share_enabled === false ? '已开启饭点私聊分享美食' : '已关闭饭点自动分享')}>
+                    {cfg.auto_share_enabled !== false ? '饭点自动私聊分享：开' : '饭点自动私聊分享：关'}
+                  </Button>
+                  <Button size='sm' variant='outline' className='h-7 text-[11px]' disabled={foodBusy} onClick={() => shareFoodNow(false)}>
+                    <Sparkles className='mr-1 size-3' />{foodBusy ? '拍照分享中…' : '立即干饭并分享'}
+                  </Button>
+                </div>
+              </div>
+              <div className='space-y-1'>
+                <div className='text-[11px] font-medium text-muted-foreground'>每日行程时刻表（北京时间）</div>
+                <div className='grid grid-cols-1 gap-1'>
+                  {(Array.isArray(st.schedule_slots) ? st.schedule_slots : []).filter((sl: any) => sl.phase !== 'explore' || ['08:30-11:45','13:00-15:00','15:40-17:45','19:00-23:30'].includes(sl.window)).map((sl: any, i: number) => {
+                    const active = st.life_phase === sl.phase && (!sl.window || st.life_window === sl.window)
+                    return (
+                      <div key={i} className={cn('flex items-center justify-between rounded px-2 py-1 text-[11px]', active ? 'bg-primary/10 text-primary font-medium' : 'text-muted-foreground')}>
+                        <span className='font-mono'>{sl.window}</span>
+                        <span>{sl.label}</span>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+
           {!!(st.nearby_wiki && st.nearby_wiki.length) && (
             <Card>
               <CardHeader className='pb-2'>
