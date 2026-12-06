@@ -948,7 +948,8 @@ streamAgentReply humanlikeMode runtime activeReply message transcript triggers =
     let comicRequest = isChatComicRequest message
         sendPlan line =
           void (Chat.replyTo (FMBridge.fmStandaloneMessage message) line)
-        headsUp triggered = unless comicRequest do
+        -- Superseded by fm-agy-bridge pre-ack & emoji reaction; disable duplicate legacy headsUp.
+        headsUp triggered = when (False && not comicRequest) do
           line <-
             if humanlikeMode
               then do
