@@ -2652,7 +2652,7 @@ def _read_agy_usage_cli(base: Path) -> dict | None:
         env["HTTPS_PROXY"] = PROXY_URL
         env["http_proxy"] = PROXY_URL
         env["https_proxy"] = PROXY_URL
-        p = subprocess.run([AGY_BIN, "usage", "--json"], env=env, capture_output=True, text=True, timeout=12)
+        p = subprocess.run([AGY_BIN, "usage", "--json"], env=env, capture_output=True, text=True, timeout=18)
         if p.returncode != 0 or not p.stdout.strip():
             return None
         doc = json.loads(p.stdout)
@@ -2784,10 +2784,28 @@ def _read_acc_info(acc_id: str, force: bool = False) -> dict:
             res_obj["claude_countdown"] = cld_cd
     except Exception:
         pass
+    prev_good = (cached[1] if cached and isinstance(cached[1], dict) else {})
+    # 若本次偶发超时或回退老接口导致丢失周配额，沿用上一次有效周配额/5h 数值，不让降级覆写冲掉显示
+    if "gemini_weekly_pct" not in res_obj and "gemini_weekly_pct" in prev_good:
+        for k in ("gemini_weekly_pct", "gemini_weekly_reset_bj", "gemini_weekly_countdown"):
+            if k in prev_good:
+                res_obj[k] = prev_good[k]
+    if "gemini_5h_pct" not in res_obj and "gemini_5h_pct" in prev_good:
+        for k in ("gemini_5h_pct", "gemini_5h_disabled", "gemini_5h_reset_bj", "gemini_5h_countdown"):
+            if k in prev_good:
+                res_obj[k] = prev_good[k]
+        if res_obj.get("gemini_pct") is None and prev_good.get("gemini_pct") is not None:
+            res_obj["gemini_pct"] = prev_good["gemini_pct"]
+            res_obj["gemini_kind"] = prev_good.get("gemini_kind") or "5h额度"
+            res_obj["reset_bj"] = prev_good.get("reset_bj") or ""
+            res_obj["countdown"] = prev_good.get("countdown") or ""
     hit = ACCOUNT_LIMIT_HITS.get(acc_id) or {}
     res_obj["limited"] = bool(hit.get("limited"))
     res_obj["reset_hint"] = str(hit.get("reset_hint") or "")
-    _AGY_DAILY_CACHE[acc_id] = (time.time(), res_obj)
+    has_real_quota = ("gemini_weekly_pct" in res_obj or "gemini_5h_pct" in res_obj or res_obj.get("gemini_pct") is not None)
+    # 全空异常结果仅短缓存 15s 以便快速自愈，正常或降级承接结果缓存 60s
+    cache_ts = time.time() if has_real_quota else (time.time() - 45.0)
+    _AGY_DAILY_CACHE[acc_id] = (cache_ts, res_obj)
     return res_obj
 
 
@@ -2805,14 +2823,20 @@ def accounts_status(force: bool = False) -> dict:
             th.start()
             threads.append(th)
     for th in threads:
-        th.join(timeout=13.0)
+        th.join(timeout=18.5)
+    def _q_with_fallback(aid: str) -> dict:
+        val = q_map.get(aid)
+        if val:
+            return val
+        c = _AGY_DAILY_CACHE.get(aid)
+        return dict(c[1]) if (c and isinstance(c[1], dict)) else {}
     return {
         "ok": True,
         "primary": _load_primary_acc(),
         "current_tier": FALLBACK_STATE.get("tier") or _load_primary_acc(),
         "accounts": [
-            {"id": "acc1", "name": "Gemini Pro 1号（主目录）", "logged_in": logged_map["acc1"], "quota": q_map.get("acc1", {})},
-            {"id": "acc2", "name": "Gemini Pro 2号（备用池）", "logged_in": logged_map["acc2"], "quota": q_map.get("acc2", {})},
+            {"id": "acc1", "name": "Gemini Pro 1号（主目录）", "logged_in": logged_map["acc1"], "quota": _q_with_fallback("acc1")},
+            {"id": "acc2", "name": "Gemini Pro 2号（备用池）", "logged_in": logged_map["acc2"], "quota": _q_with_fallback("acc2")},
         ],
         "fallback": dict(FALLBACK_STATE),
         "login": login_info,
