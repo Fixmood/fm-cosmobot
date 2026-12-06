@@ -1311,6 +1311,13 @@ export function DouyinPage() {
                 最近提示：{autoCfg.last_error}
               </div>
             )}
+            {autoCfg?.auto_comment_last_error && (
+              <div className='flex items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-[11px] text-rose-700 dark:text-rose-300'>
+                <span>自动评论提示：{autoCfg.auto_comment_last_error}</span>
+                <button type='button' className='shrink-0 underline hover:no-underline'
+                  onClick={() => updateAutoCfg({ auto_comment_last_error: '' }, '已清除提示')}>清除</button>
+              </div>
+            )}
           </CardContent>
         </Card>
 
@@ -1528,6 +1535,10 @@ export function BiliPage() {
     write_daily_limit: 6,
     write_cooldown_sec: 120,
     write_count_today: 0,
+    auto_comment_enabled: false,
+    auto_comment_daily_limit: 2,
+    auto_comment_count_today: 0,
+    auto_comment_last_error: '',
     is_quiet_now: false,
     running_auto: false,
     last_run_at: 0,
@@ -2001,11 +2012,47 @@ export function BiliPage() {
                 onClick={() => updateAutoCfg({ quiet_hours: !(autoCfg?.quiet_hours !== false) }, autoCfg?.quiet_hours !== false ? '已关闭夜间休眠' : '已开启夜间休眠 01:30-07:30')}>
                 <Moon className='mr-1 size-3' />夜间休眠：{autoCfg?.quiet_hours !== false ? '开' : '关'}
               </Button>
-              <Button size='sm' variant={autoCfg?.auto_share_enabled ? 'default' : 'outline'} className='h-6 px-2.5 text-[11px]'
-                onClick={() => updateAutoCfg({ auto_share_enabled: !autoCfg?.auto_share_enabled }, autoCfg?.auto_share_enabled ? '已关闭定时冒泡发群' : '已开启定时摘要发群')}>
-                <Send className='mr-1 size-3' />定时摘要发群：{autoCfg?.auto_share_enabled ? '开' : '关'}
-              </Button>
+              <div className='flex flex-wrap items-center gap-1.5'>
+                <Button size='sm' variant={autoCfg?.auto_comment_enabled ? 'default' : 'outline'} className='h-6 px-2.5 text-[11px]'
+                  onClick={() => {
+                    const nextOn = !autoCfg?.auto_comment_enabled
+                    if (nextOn && !autoCfg?.write_enabled) {
+                      toast.warning('请先开启下方「小号互动」总开关，巡航才会自动发评')
+                    }
+                    updateAutoCfg(
+                      nextOn ? { auto_comment_enabled: true, auto_comment_last_error: '' } : { auto_comment_enabled: false },
+                      nextOn ? '已开启巡航顺手自动评论' : '已关闭巡航自动评论'
+                    )
+                  }}>
+                  <MessageSquare className='mr-1 size-3' />巡航自动评论：{autoCfg?.auto_comment_enabled ? '开' : '关'}
+                </Button>
+                <Button size='sm' variant={autoCfg?.auto_share_enabled ? 'default' : 'outline'} className='h-6 px-2.5 text-[11px]'
+                  onClick={() => updateAutoCfg({ auto_share_enabled: !autoCfg?.auto_share_enabled }, autoCfg?.auto_share_enabled ? '已关闭定时冒泡发群' : '已开启定时摘要发群')}>
+                  <Send className='mr-1 size-3' />定时摘要发群：{autoCfg?.auto_share_enabled ? '开' : '关'}
+                </Button>
+              </div>
             </div>
+
+            {autoCfg?.auto_comment_enabled && (
+              <div className='flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/25 bg-primary/5 px-3 py-2 text-xs'>
+                <div className='text-[11px] text-muted-foreground leading-relaxed'>
+                  <span className='font-medium text-foreground'>定时顺手留评</span>：每轮选 1 条未评视频发 1 句观后感短评，遇风控验证自动熔断关闭
+                  {(!st?.logged_in || !autoCfg?.write_enabled) && (
+                    <span className='ml-1.5 text-amber-600 dark:text-amber-400'>（需已登录小号且开启下方小号互动）</span>
+                  )}
+                </div>
+                <div className='flex items-center gap-1.5'>
+                  <span className='text-muted-foreground'>每日上限：</span>
+                  {[1, 2, 3].map((lim) => (
+                    <Button key={lim} size='sm' variant={Number(autoCfg?.auto_comment_daily_limit || 2) === lim ? 'default' : 'outline'} className='h-6 px-2 text-[11px]'
+                      onClick={() => updateAutoCfg({ auto_comment_daily_limit: lim }, `每日巡航自动评上限设为 ${lim} 条`)}>{lim} 条</Button>
+                  ))}
+                  <Badge variant='secondary' className='text-[10px] font-mono'>
+                    今日 {autoCfg?.auto_comment_count_today || 0}/{autoCfg?.auto_comment_daily_limit || 2}
+                  </Badge>
+                </div>
+              </div>
+            )}
 
             {autoCfg?.auto_share_enabled && (
               <div className='flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/25 bg-primary/5 px-3 py-2 text-xs'>
@@ -2131,7 +2178,7 @@ export function BiliPage() {
                   {actions.slice(0, 3).map((a: any) => (
                     <div key={a.id} className='flex items-center justify-between gap-2 text-[11px]'>
                       <span className='truncate text-muted-foreground'>
-                        [{a.kind === 'dynamic' ? '动态' : '评论'}] {a.text}
+                        [{a.kind === 'dynamic' ? '动态' : (a.source === 'auto' ? '巡航评论' : '评论')}] {a.text}
                       </span>
                       <a href={a.url} target='_blank' rel='noreferrer' className='shrink-0 text-primary hover:underline inline-flex items-center gap-0.5'>
                         直达<ExternalLink className='size-2.5' />
