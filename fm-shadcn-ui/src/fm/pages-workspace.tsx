@@ -4,7 +4,7 @@ import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
 import {
-  ArrowUpRight, RefreshCw, Search, Send, ShieldCheck, Sparkles, Trash2,
+  ArrowUpRight, Compass, Cpu, MessagesSquare, RefreshCw, Search, Send, ShieldCheck, Sparkles, Trash2, Trophy, Users,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -14,7 +14,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 import { fmGet, fmPost, fmtMs, fmtNum, fmtTime, imgSrc } from '@/lib/fm-api'
-import { confirmAsk, Empty, go, PageHeader, QQAvatar } from './app'
+import { confirmAsk, Empty, go, PageHeader, PageSkeleton, QQAvatar } from './app'
 
 function msgSender(m: any) {
   if (m && (m.is_bot || String(m.sender_id || '') === (import.meta.env.VITE_FM_BOT_QQ || '1000000000'))) return 'FM'
@@ -72,7 +72,7 @@ export function OverviewPage() {
   const [activeMsg, setActiveMsg] = useState<any>(null)
 
   const load = useCallback(async () => {
-    const [mod, hl, grp, msgs, aMsg, aLat, lb] = await Promise.all([
+    const [mod, hl, grp, msgs, aMsg, aLat, lb, quota, world] = await Promise.all([
       fmGet('/api/v2/models').catch(() => ({})),
       fmGet('/api/v2/humanlike').catch(() => ({ scopes: [] })),
       fmGet('/api/v2/groups').catch(() => ({ items: [] })),
@@ -80,11 +80,13 @@ export function OverviewPage() {
       fmGet('/api/v2/analytics/messages?days=7').catch(() => ({ daily: [] })),
       fmGet('/api/v2/analytics/latency?days=7').catch(() => ({ ms: {}, histogram: [] })),
       fmGet('/api/v2/members/leaderboard?days=7&limit=6').catch(() => ({})),
+      fmGet('/api/v2/models/quota', 6000).catch(() => null),
+      fmGet('/api/v2/world/status', 5000).catch(() => null),
     ])
     const groups = grp.items || grp.groups || []
     const groupMap: Record<string, string> = {}
     groups.forEach((g: any) => { if (g.group_id != null) groupMap[String(g.group_id)] = g.name || String(g.group_id) })
-    setData({ mod, hl, groups, groupMap, msgs, aMsg, aLat, lb })
+    setData({ mod, hl, groups, groupMap, msgs, aMsg, aLat, lb, quota, world })
   }, [])
 
   useEffect(() => { load() }, [load])
@@ -102,7 +104,7 @@ export function OverviewPage() {
     catch (e: any) { toast.error('体检失败：' + e.message) }
   }
 
-  if (!data) return <Empty>正在加载概览数据…</Empty>
+  if (!data) return <PageSkeleton variant='overview' />
 
   const daily = (data.aMsg?.daily || []).map((d: any) => ({ ...d, day: String(d.date || '').slice(5) }))
   const hist = data.aLat?.histogram || []
@@ -112,6 +114,8 @@ export function OverviewPage() {
   const curProvider = data.mod?.active_model_label || data.mod?.current_provider || '—'
   const msgList = data.msgs?.rows || []
   const ranks = data.lb?.items || []
+  const curAccCard = (data.quota?.account_cards || []).find((c: any) => c.is_current) || (data.quota?.account_cards || [])[0]
+  const wState = data.world?.state || data.world || {}
 
   return (
     <div className='space-y-6'>
@@ -119,8 +123,10 @@ export function OverviewPage() {
         title='概览'
         desc={
           <span className='inline-flex flex-wrap items-center gap-2'>
-            <span>当前模型</span>
-            <Badge variant='secondary' className='font-mono'>{curProvider}</Badge>
+            <span className='inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-600 dark:text-emerald-400'>
+              <span className='size-1.5 rounded-full bg-emerald-500 animate-pulse' />
+              控制平面运行中
+            </span>
             <span>· 7 日中位延迟 {fmtMs(p50)}</span>
           </span>
         }
@@ -128,29 +134,91 @@ export function OverviewPage() {
           <>
             <Button variant='outline' size='sm' onClick={runSleep}><Sparkles className='mr-1.5 size-3.5' />记忆整理</Button>
             <Button variant='outline' size='sm' onClick={runDoctor}><ShieldCheck className='mr-1.5 size-3.5' />系统体检</Button>
-            <Button size='sm' onClick={() => go('models')}>切换模型</Button>
+            <Button size='sm' className='shadow-xs shadow-primary/20' onClick={() => go('models')}>切换模型</Button>
           </>
         }
       />
 
+      {/* 顶部实时态势驾驶舱 */}
+      <Card className='relative overflow-hidden border-primary/25 bg-gradient-to-br from-primary/[0.06] via-card to-card'>
+        <CardContent className='flex flex-wrap items-center justify-between gap-4 py-4'>
+          <div className='flex flex-wrap items-center gap-5 min-w-0'>
+            <div className='flex items-center gap-3 min-w-0'>
+              <div className='flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/12 text-primary ring-1 ring-primary/25'>
+                <Cpu className='size-5' />
+              </div>
+              <div className='min-w-0'>
+                <div className='text-[11px] font-medium text-muted-foreground'>当前主通道模型</div>
+                <div className='truncate font-mono text-sm font-semibold text-foreground'>{curProvider}</div>
+              </div>
+            </div>
+
+            {curAccCard?.bars?.length > 0 && (
+              <div className='flex flex-wrap items-center gap-3 border-l border-border/70 pl-4'>
+                {curAccCard.bars.slice(0, 2).map((b: any) => {
+                  const pct = Math.max(0, Math.min(100, Number(b.pct ?? 0)))
+                  const cls = b.status === 'danger' ? 'bg-rose-500' : b.status === 'warn' ? 'bg-amber-500' : 'bg-emerald-500'
+                  return (
+                    <div key={b.label} onClick={() => go('models')} className='w-28 cursor-pointer'>
+                      <div className='flex items-center justify-between text-[11px]'>
+                        <span className='truncate text-muted-foreground'>{b.label}</span>
+                        <span className='font-mono font-semibold'>{b.pct_text}</span>
+                      </div>
+                      <div className='mt-1 h-1.5 overflow-hidden rounded-full bg-muted'>
+                        <div className={cn('h-full rounded-full transition-all', cls)} style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+
+            {wState?.city && (
+              <div onClick={() => go('world')} className='flex cursor-pointer items-center gap-2.5 border-l border-border/70 pl-4 transition-opacity hover:opacity-80'>
+                <div className='flex size-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'>
+                  <Compass className='size-4' />
+                </div>
+                <div className='min-w-0'>
+                  <div className='text-[11px] text-muted-foreground'>此刻地球足迹</div>
+                  <div className='truncate text-xs font-medium'>{wState.city} · {wState.road || wState.place || '漫游中'}</div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className='flex items-center gap-2'>
+            <Button variant='outline' size='sm' className='h-8 text-xs' onClick={() => go('plugins')}>插件热开关</Button>
+            <Button variant='outline' size='sm' className='h-8 text-xs' onClick={() => go('chat')}>实时聊天</Button>
+          </div>
+        </CardContent>
+      </Card>
+
       <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
         {[
-          { k: '活跃群聊', v: fmtNum(data.groups.length), s: '管理群备注与能力', to: 'groups' },
-          { k: '拟人模式开启', v: fmtNum((data.hl?.scopes || []).length), s: '真人短句与口癖防重', to: 'humanlike' },
-          { k: '今日消息量', v: fmtNum(todayTotal), s: `全量归档 ${fmtNum(data.msgs?.total || 0)} 条`, to: 'chat' },
-          { k: '7 日跟打成绩', v: fmtNum(data.lb?.records || 0), s: `全群均速 ${data.lb?.avg_speed ? Number(data.lb.avg_speed).toFixed(1) : '—'} 字/分`, to: 'typing' },
-        ].map((it) => (
-          <Card key={it.k} onClick={() => go(it.to)} className='cursor-pointer transition-colors hover:bg-muted/40'>
-            <CardHeader className='flex flex-row items-center justify-between space-y-0 pb-2'>
-              <CardTitle className='text-sm font-medium text-muted-foreground'>{it.k}</CardTitle>
-              <ArrowUpRight className='size-4 text-muted-foreground' />
-            </CardHeader>
-            <CardContent>
-              <div className='text-2xl font-bold tabular-nums'>{it.v}</div>
-              <p className='mt-1 text-xs text-muted-foreground'>{it.s}</p>
-            </CardContent>
-          </Card>
-        ))}
+          { k: '活跃群聊', v: fmtNum(data.groups.length), s: '管理群备注与能力', to: 'groups', icon: Users, tint: 'bg-indigo-500/12 text-indigo-600 dark:text-indigo-400' },
+          { k: '拟人模式开启', v: fmtNum((data.hl?.scopes || []).length), s: '真人短句与口癖防重', to: 'humanlike', icon: Sparkles, tint: 'bg-violet-500/12 text-violet-600 dark:text-violet-400' },
+          { k: '今日消息量', v: fmtNum(todayTotal), s: `全量归档 ${fmtNum(data.msgs?.total || 0)} 条`, to: 'chat', icon: MessagesSquare, tint: 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400' },
+          { k: '7 日跟打成绩', v: fmtNum(data.lb?.records || 0), s: `全群均速 ${data.lb?.avg_speed ? Number(data.lb.avg_speed).toFixed(1) : '—'} 字/分`, to: 'typing', icon: Trophy, tint: 'bg-amber-500/12 text-amber-600 dark:text-amber-400' },
+        ].map((it) => {
+          const Icon = it.icon
+          return (
+            <Card key={it.k} onClick={() => go(it.to)} className='fm-card-elevated group cursor-pointer'>
+              <CardHeader className='flex flex-row items-center justify-between space-y-0 pb-2'>
+                <CardTitle className='text-sm font-medium text-muted-foreground'>{it.k}</CardTitle>
+                <div className={cn('flex size-8 items-center justify-center rounded-lg', it.tint)}>
+                  <Icon className='size-4' />
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className='flex items-baseline justify-between'>
+                  <div className='text-2xl font-bold tracking-tight tabular-nums'>{it.v}</div>
+                  <ArrowUpRight className='size-4 text-muted-foreground/50 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-primary' />
+                </div>
+                <p className='mt-1 text-xs text-muted-foreground'>{it.s}</p>
+              </CardContent>
+            </Card>
+          )
+        })}
       </div>
 
       <div className='grid gap-4 lg:grid-cols-7'>
@@ -166,15 +234,15 @@ export function OverviewPage() {
               <AreaChart data={daily} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
                 <defs>
                   <linearGradient id='fmMsgFill' x1='0' y1='0' x2='0' y2='1'>
-                    <stop offset='0%' stopColor='currentColor' stopOpacity={0.18} />
-                    <stop offset='100%' stopColor='currentColor' stopOpacity={0} />
+                    <stop offset='0%' stopColor='var(--chart-1)' stopOpacity={0.28} />
+                    <stop offset='100%' stopColor='var(--chart-1)' stopOpacity={0} />
                   </linearGradient>
                 </defs>
-                <CartesianGrid strokeDasharray='3 3' vertical={false} className='stroke-border' />
+                <CartesianGrid strokeDasharray='3 3' vertical={false} className='stroke-border/70' />
                 <XAxis dataKey='day' tickLine={false} axisLine={false} fontSize={12} className='fill-muted-foreground' />
                 <YAxis tickLine={false} axisLine={false} fontSize={12} className='fill-muted-foreground' />
-                <Tooltip contentStyle={{ borderRadius: 8, fontSize: 12 }} />
-                <Area type='monotone' dataKey='total' name='消息数' stroke='currentColor' strokeWidth={2} fill='url(#fmMsgFill)' />
+                <Tooltip contentStyle={{ borderRadius: 10, fontSize: 12, border: '1px solid var(--border)', background: 'var(--popover)', color: 'var(--popover-foreground)' }} />
+                <Area type='monotone' dataKey='total' name='消息数' stroke='var(--chart-1)' strokeWidth={2.25} fill='url(#fmMsgFill)' />
               </AreaChart>
             </ResponsiveContainer>
           </CardContent>
@@ -188,11 +256,11 @@ export function OverviewPage() {
           <CardContent className='h-64'>
             <ResponsiveContainer width='100%' height='100%'>
               <BarChart data={hist} margin={{ top: 8, right: 4, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray='3 3' vertical={false} className='stroke-border' />
+                <CartesianGrid strokeDasharray='3 3' vertical={false} className='stroke-border/70' />
                 <XAxis dataKey='bucket' tickLine={false} axisLine={false} fontSize={11} className='fill-muted-foreground' />
                 <YAxis tickLine={false} axisLine={false} fontSize={11} className='fill-muted-foreground' />
-                <Tooltip contentStyle={{ borderRadius: 8, fontSize: 12 }} />
-                <Bar dataKey='count' name='次数' fill='currentColor' radius={[4, 4, 0, 0]} maxBarSize={26} />
+                <Tooltip contentStyle={{ borderRadius: 10, fontSize: 12, border: '1px solid var(--border)', background: 'var(--popover)', color: 'var(--popover-foreground)' }} />
+                <Bar dataKey='count' name='次数' fill='var(--chart-2)' radius={[6, 6, 0, 0]} maxBarSize={26} />
               </BarChart>
             </ResponsiveContainer>
           </CardContent>
@@ -406,7 +474,7 @@ export function ChatPage() {
 
       {/* 右侧聊天窗 */}
       <div className='flex min-h-0 flex-col bg-muted/10'>
-        <div className='flex h-14 shrink-0 items-center justify-between border-b bg-card px-4'>
+        <div className='flex h-14 shrink-0 items-center justify-between border-b bg-card/90 px-4 backdrop-blur-sm'>
           <div className='flex items-center gap-2.5 min-w-0'>
             {activeChat && <QQAvatar id={activeChat.chat_id} name={activeChat.name} group={activeChat.kind === 'group'} />}
             <div className='min-w-0'>
@@ -420,7 +488,7 @@ export function ChatPage() {
           </div>
         </div>
 
-        <div ref={streamRef} className='flex-1 space-y-3.5 overflow-y-auto p-4'>
+        <div ref={streamRef} className='fm-chat-bg flex-1 space-y-3.5 overflow-y-auto p-4 md:p-5'>
           {mergedRows.map((m, idx) => {
             const mine = !!m.is_bot || String(m.sender_id || '') === (import.meta.env.VITE_FM_BOT_QQ || '1000000000')
             const imgs = (m.images || []).map(imgSrc).filter(Boolean)
@@ -428,16 +496,16 @@ export function ChatPage() {
             const imgOnly = !txt && imgs.length > 0
             return (
               <div key={m.id || idx} className={cn('flex items-start gap-2.5', mine && 'flex-row-reverse')}>
-                <QQAvatar id={mine ? (import.meta.env.VITE_FM_BOT_QQ || '1000000000') : m.sender_id} name={msgSender(m)} className='size-9' />
+                <QQAvatar id={mine ? (import.meta.env.VITE_FM_BOT_QQ || '1000000000') : m.sender_id} name={msgSender(m)} className='size-9 ring-1 ring-border/70' />
                 <div className={cn('flex max-w-[75%] flex-col gap-1', mine && 'items-end')}>
                   <div className='flex items-center gap-1.5 text-[11px] text-muted-foreground'>
                     <span className='font-medium text-foreground/80'>{msgSender(m)}</span>
-                    <span>{fmtTime(m.recorded_at).slice(6)}</span>
+                    <span className='font-mono text-[10px] opacity-80'>{fmtTime(m.recorded_at).slice(6)}</span>
                   </div>
                   <div onClick={() => setInspectMsg(m)}
-                    className={cn('w-fit cursor-pointer text-sm leading-relaxed whitespace-pre-wrap break-words',
-                      imgOnly ? '' : 'rounded-2xl border px-3.5 py-2 shadow-xs',
-                      !imgOnly && (mine ? 'rounded-tr-sm border-primary bg-primary text-primary-foreground' : 'rounded-tl-sm bg-card text-card-foreground'))}>
+                    className={cn('w-fit cursor-pointer text-sm leading-relaxed whitespace-pre-wrap break-words transition-shadow hover:shadow-sm',
+                      imgOnly ? '' : 'rounded-2xl border px-3.5 py-2 shadow-2xs',
+                      !imgOnly && (mine ? 'rounded-tr-sm border-primary/80 bg-gradient-to-br from-primary to-indigo-600 text-primary-foreground' : 'rounded-tl-sm border-border/80 bg-card text-card-foreground'))}>
                     {txt || (imgs.length ? null : <span className='text-muted-foreground'>[多媒体消息]</span>)}
                     {imgs.length > 0 && (
                       <div className={cn('flex flex-wrap gap-1.5', txt && 'mt-2')}>
@@ -453,12 +521,12 @@ export function ChatPage() {
         </div>
 
         <div className='border-t bg-card p-3'>
-          <div className='flex items-end gap-2'>
+          <div className='flex items-end gap-2 rounded-xl border bg-background p-1.5 shadow-2xs focus-within:ring-2 focus-within:ring-primary/25'>
             <Textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={2}
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); onSend() } }}
               placeholder={activeId ? `以 FM 身份发送至「${activeChat?.name || activeId}」（Enter 发送）…` : '请先选择左侧会话'}
-              disabled={!activeId} className='min-h-[52px] resize-none' />
-            <Button onClick={onSend} disabled={!activeId || !draft.trim() || sending}><Send className='mr-1.5 size-3.5' />发送</Button>
+              disabled={!activeId} className='min-h-[48px] resize-none border-0 bg-transparent shadow-none focus-visible:ring-0' />
+            <Button onClick={onSend} disabled={!activeId || !draft.trim() || sending} className='mb-0.5 shrink-0'><Send className='mr-1.5 size-3.5' />发送</Button>
           </div>
         </div>
       </div>
@@ -575,7 +643,7 @@ export function ReportPage() {
         }
       />
 
-      {err ? <Card><CardContent><Empty>暂无 {date} 日报（{err}）</Empty></CardContent></Card> : !d ? <Empty>加载中…</Empty> : (
+      {err ? <Card><CardContent><Empty>暂无 {date} 日报（{err}）</Empty></CardContent></Card> : !d ? <PageSkeleton variant='overview' /> : (
         <>
           <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
             {[

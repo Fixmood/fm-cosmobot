@@ -11,7 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 import { fmGet, fmPost } from '@/lib/fm-api'
-import { confirmAsk, Empty, PageHeader, QQAvatar } from './app'
+import { confirmAsk, Empty, PageHeader, PageSkeleton, QQAvatar } from './app'
 
 /* ── 5. 模型切换 ── */
 export function ModelsPage() {
@@ -49,7 +49,7 @@ export function ModelsPage() {
     return () => clearInterval(timer)
   }, [load, loadQuota])
 
-  if (!data) return <Empty>加载模型配置…</Empty>
+  if (!data) return <PageSkeleton variant='cards' />
   const families: any[] = data.families || []
   const activeLabel = data.active_model_label || data.current_provider || '—'
 
@@ -183,7 +183,7 @@ export function ModelsPage() {
       {quota && Array.isArray(quota.account_cards) && quota.account_cards.length > 0 && (
         <div className='grid gap-3 md:grid-cols-2 xl:grid-cols-4'>
           {quota.account_cards.map((card: any) => (
-            <Card key={card.id} className={card.is_current ? 'border-primary/70 ring-1 ring-primary/25' : ''}>
+            <Card key={card.id} className={cn('fm-card-elevated', card.is_current && 'border-primary/70 bg-primary/[0.03] ring-1 ring-primary/25')}>
               <CardHeader className='flex flex-row items-start justify-between gap-2 pb-2'>
                 <div className='min-w-0 space-y-0.5'>
                   <CardTitle className='truncate text-sm font-semibold'>{card.title}</CardTitle>
@@ -241,10 +241,13 @@ export function ModelsPage() {
           </CardContent>
         </Card>
       )}
-      {families.map((fam) => (
+      {families.map((fam) => {
+        const famDot = fam.id === 'gemini' ? 'bg-indigo-500' : fam.id === 'deepseek' ? 'bg-sky-500' : 'bg-emerald-500'
+        return (
         <section key={fam.id} className='space-y-3'>
           <div className='flex items-center justify-between gap-2 border-b pb-2'>
             <div className='flex items-center gap-2'>
+              <span className={cn('size-2 rounded-full', famDot)} />
               <h2 className='text-base font-semibold'>{fam.title}</h2>
               <Badge variant={fam.hot_switch ? 'default' : 'secondary'} className='text-[11px]'>{fam.badge}</Badge>
             </div>
@@ -256,7 +259,7 @@ export function ModelsPage() {
               const curEffort = String(m.current_effort || '')
               const effs: string[] = m.efforts || ['low', 'medium', 'high']
               return (
-                <Card key={m.id} className={cn('transition-all', active && 'border-primary ring-1 ring-primary')}>
+                <Card key={m.id} className={cn('fm-card-elevated', active && 'border-primary/75 bg-primary/[0.03] ring-1 ring-primary/40')}>
                   <CardHeader className='flex flex-row items-start justify-between pb-3'>
                     <div className='flex items-center gap-3 min-w-0'>
                       <div className={cn('flex size-9 shrink-0 items-center justify-center rounded-lg border', active ? 'bg-primary text-primary-foreground' : 'bg-muted')}>
@@ -296,7 +299,7 @@ export function ModelsPage() {
             })}
           </div>
         </section>
-      ))}
+      )})}
       <section className='space-y-3'>
         <div className='flex flex-wrap items-center justify-between gap-2 border-b pb-2'>
           <div className='flex items-center gap-2'>
@@ -495,7 +498,7 @@ export function HumanlikePage() {
     }
   }
 
-  if (!loaded) return <Empty>加载拟人配置…</Empty>
+  if (!loaded) return <PageSkeleton variant='cards' />
 
   const enabledCount = chats.filter((c) => scopes.has(c.scope)).length
   const groupCount = chats.filter((c) => c.kind === 'group').length
@@ -697,7 +700,7 @@ export function PluginsPage() {
     applyConfig(next, mode === 'all' ? '已切换至全功能增强（热生效）' : '已切换至极简省流（热生效）')
   }
 
-  if (!loaded) return <Empty>加载插件配置…</Empty>
+  if (!loaded) return <PageSkeleton variant='cards' />
 
   const enabledCount = PLUGIN_ITEMS.filter((it) => !!cfg[it.key]).length
   const maxChars = Number(cfg.casual_max_chars || 30)
@@ -707,6 +710,8 @@ export function PluginsPage() {
     casual_low_route: 'casual_low_routed',
     chat_singleflight: 'chat_serialized',
     memory_rag_enabled: 'rag_hits',
+    emoji_react_enabled: 'emoji_reacted',
+    pre_ack_enabled: 'pre_ack_sent',
     strict_owner_auth: 'admin_blocked',
     guardrails_enabled: 'guardrail_redacted',
   }
@@ -716,6 +721,8 @@ export function PluginsPage() {
     casual_low_route: '纯闲聊 Low 命中',
     chat_singleflight: '并发排队已拦截',
     memory_rag_enabled: '记忆 RAG 已召回',
+    emoji_react_enabled: '表情表态已触发',
+    pre_ack_enabled: '活人预告已发送',
     strict_owner_auth: '越权请求已拦截',
     guardrails_enabled: '敏感词已脱敏',
   }
@@ -753,12 +760,13 @@ export function PluginsPage() {
               const isDangerOn = it.key === 'allow_admin_tools' && on
               return (
                 <Card key={it.key}
-                  className={cn('transition-all',
-                    isDangerOn ? 'border-amber-500/70 bg-amber-500/5 ring-1 ring-amber-500/40' : (on && 'border-primary/60'))}>
+                  className={cn('fm-card-elevated relative overflow-hidden',
+                    isDangerOn ? 'border-amber-500/70 bg-amber-500/5 ring-1 ring-amber-500/40' : (on ? 'border-primary/45 bg-primary/[0.02]' : 'opacity-85 hover:opacity-100'))}>
+                  {on && !isDangerOn && <span className='absolute inset-y-3 left-0 w-0.5 rounded-r bg-primary' />}
                   <CardHeader className='flex flex-row items-start justify-between gap-3 pb-3'>
                     <div className='flex items-start gap-3 min-w-0'>
-                      <div className={cn('mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border',
-                        isDangerOn ? 'bg-amber-500 text-white border-amber-500' : (on ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'))}>
+                      <div className={cn('mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl border transition-colors',
+                        isDangerOn ? 'bg-amber-500 text-white border-amber-500' : (on ? 'bg-primary/12 text-primary border-primary/25' : 'bg-muted text-muted-foreground'))}>
                         {isDangerOn ? <AlertTriangle className='size-4' /> : <Icon className='size-4' />}
                       </div>
                       <div className='min-w-0'>
@@ -832,10 +840,10 @@ export function PluginsPage() {
                     </td>
                     <td className='px-3 py-2 font-mono text-[11px]'>{tr.ms ? `${tr.ms}ms` : '-'}</td>
                     <td className='px-3 py-2 text-[11px]'>
-                      {tr.error ? <span className='text-destructive'>异常: {String(tr.error).slice(0, 40)}</span>
-                        : tr.blocked_tool ? <span className='text-amber-600'>已拦截越权: {tr.blocked_tool}</span>
-                        : tr.tool ? <span className='text-primary'>工具: {tr.tool}</span>
-                        : <span className='text-muted-foreground'>正常回复（{tr.reply_len || 0} 字）</span>}
+                      {tr.error ? <span className='inline-flex items-center gap-1.5 text-destructive'><span className='size-1.5 rounded-full bg-destructive' />异常: {String(tr.error).slice(0, 40)}</span>
+                        : tr.blocked_tool ? <span className='inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400'><span className='size-1.5 rounded-full bg-amber-500' />已拦截越权: {tr.blocked_tool}</span>
+                        : tr.tool ? <span className='inline-flex items-center gap-1.5 font-medium text-primary'><span className='size-1.5 rounded-full bg-primary' />工具: {tr.tool}</span>
+                        : <span className='inline-flex items-center gap-1.5 text-muted-foreground'><span className='size-1.5 rounded-full bg-emerald-500' />正常回复（{tr.reply_len || 0} 字）</span>}
                     </td>
                   </tr>
                 ))}

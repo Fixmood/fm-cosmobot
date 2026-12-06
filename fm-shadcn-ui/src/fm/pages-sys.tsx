@@ -6,8 +6,9 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { cn } from '@/lib/utils'
 import { fmDelete, fmGet, fmPost, fmtTime } from '@/lib/fm-api'
-import { confirmAsk, Empty, PageHeader, QQAvatar } from './app'
+import { confirmAsk, Empty, PageHeader, PageSkeleton, QQAvatar } from './app'
 
 /* ── 13. QQ 连接 ── */
 export function QQPage() {
@@ -340,7 +341,7 @@ export function OpsPage() {
     finally { setLogLoading(false) }
   }
 
-  if (!data) return <Empty>读取宿主机指标…</Empty>
+  if (!data) return <PageSkeleton variant='cards' />
   const { host, containers, errs, baks, logs, logContainer } = data
   const memPct = Number(host?.mem?.used_percent || 0)
   const load1 = Number(host?.load?.['1m'] || 0)
@@ -2598,17 +2599,18 @@ export function WorldPage() {
                     {st.lat ? `${Number(st.lat).toFixed(4)}, ${Number(st.lon).toFixed(4)}` : '—'}
                   </Badge>
                 </div>
-                <div className='flex items-center gap-1.5'>
+                <div className='flex items-center gap-1 rounded-lg border bg-muted/40 p-0.5'>
                   {(['walk', 'cycle', 'drive'] as const).map((m) => (
                     <button key={m} type='button' onClick={() => saveCfg({ mode: m }, '已切换移动速度')}
-                      className={`rounded-md px-2 py-1 text-xs border transition-colors ${cfg.mode === m ? 'bg-primary text-primary-foreground border-primary' : 'bg-background hover:bg-muted'}`}>
+                      className={cn('rounded-md px-2.5 py-1 text-xs font-medium transition-all', cfg.mode === m ? 'bg-background text-primary shadow-2xs ring-1 ring-border/70' : 'text-muted-foreground hover:text-foreground')}>
                       {m === 'walk' ? '散步' : m === 'cycle' ? '单车' : '乘车'}
                     </button>
                   ))}
-                  <span className='mx-1 text-border'>|</span>
+                </div>
+                <div className='flex items-center gap-1 rounded-lg border bg-muted/40 p-0.5'>
                   {(['osm', 'hot', 'sat', 'amap'] as const).map((s) => (
                     <button key={s} type='button' onClick={() => saveCfg({ tile_style: s })}
-                      className={`rounded-md px-2 py-1 text-xs border transition-colors ${tileStyle === s ? 'bg-secondary font-medium' : 'bg-background hover:bg-muted'}`}>
+                      className={cn('rounded-md px-2.5 py-1 text-xs font-medium transition-all', tileStyle === s ? 'bg-background text-foreground shadow-2xs ring-1 ring-border/70' : 'text-muted-foreground hover:text-foreground')}>
                       {s === 'osm' ? 'OSM' : s === 'hot' ? '彩色' : s === 'sat' ? '卫星' : '高德'}
                     </button>
                   ))}

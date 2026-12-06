@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Toaster } from 'sonner'
 import {
-  Activity, BookOpen, Brain, Compass, Cpu, FileText, Globe, History, LayoutDashboard, LogOut,
-  MessagesSquare, Moon, Puzzle, QrCode, Search, Settings, ShieldCheck, Sparkles,
+  Activity, BookOpen, Brain, Compass, Cpu, FileText, Globe, History, Inbox, LayoutDashboard, LogOut,
+  MessagesSquare, Moon, PanelLeftClose, PanelLeftOpen, Puzzle, QrCode, Search, Settings, ShieldCheck, Sparkles,
   Sun, Trophy, Tv, UserRound, Users, Video,
 } from 'lucide-react'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -76,18 +76,68 @@ export function QQAvatar({ id, name, group, className }: { id?: any; name?: stri
 
 export function PageHeader({ title, desc, actions }: { title: string; desc?: ReactNode; actions?: ReactNode }) {
   return (
-    <div className='mb-6 flex flex-wrap items-end justify-between gap-4'>
-      <div>
-        <h1 className='text-2xl font-bold tracking-tight'>{title}</h1>
-        {desc ? <p className='mt-1 text-sm text-muted-foreground'>{desc}</p> : null}
+    <div className='mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-border/60 pb-4'>
+      <div className='min-w-0'>
+        <h1 className='text-2xl font-bold tracking-tight text-foreground'>{title}</h1>
+        {desc ? <p className='mt-1.5 text-sm text-muted-foreground'>{desc}</p> : null}
       </div>
       {actions ? <div className='flex flex-wrap items-center gap-2'>{actions}</div> : null}
     </div>
   )
 }
 
+export function PageSkeleton({ variant = 'cards' }: { variant?: 'overview' | 'cards' | 'chat' | 'table' }) {
+  if (variant === 'overview') {
+    return (
+      <div className='space-y-6 animate-pulse'>
+        <div className='h-24 rounded-2xl border bg-card/70' />
+        <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
+          {Array.from({ length: 4 }).map((_, i) => <div key={i} className='h-28 rounded-xl border bg-card/70' />)}
+        </div>
+        <div className='grid gap-4 lg:grid-cols-7'>
+          <div className='h-72 rounded-xl border bg-card/70 lg:col-span-4' />
+          <div className='h-72 rounded-xl border bg-card/70 lg:col-span-3' />
+        </div>
+      </div>
+    )
+  }
+  if (variant === 'chat') {
+    return (
+      <div className='grid h-[calc(100svh-8.5rem)] min-h-[540px] grid-cols-1 overflow-hidden rounded-xl border bg-card animate-pulse md:grid-cols-[270px_1fr]'>
+        <div className='border-r bg-muted/20 p-3 space-y-3'>
+          <div className='h-8 rounded-lg bg-muted/70' />
+          <div className='h-8 rounded-lg bg-muted/50' />
+          {Array.from({ length: 6 }).map((_, i) => <div key={i} className='h-12 rounded-lg bg-muted/40' />)}
+        </div>
+        <div className='p-6 space-y-4'>
+          <div className='h-10 w-48 rounded-xl bg-muted/50' />
+          <div className='ml-auto h-14 w-72 rounded-2xl bg-primary/15' />
+          <div className='h-16 w-80 rounded-2xl bg-muted/50' />
+        </div>
+      </div>
+    )
+  }
+  return (
+    <div className='space-y-6 animate-pulse'>
+      <div className='h-14 w-64 rounded-xl bg-muted/60' />
+      <div className={cn('grid gap-4', variant === 'table' ? 'grid-cols-1' : 'md:grid-cols-2')}>
+        {Array.from({ length: variant === 'table' ? 5 : 4 }).map((_, i) => (
+          <div key={i} className={cn('rounded-xl border bg-card/70', variant === 'table' ? 'h-14' : 'h-32')} />
+        ))}
+      </div>
+    </div>
+  )
+}
+
 export function Empty({ children }: { children: ReactNode }) {
-  return <div className='py-10 text-center text-sm text-muted-foreground'>{children}</div>
+  return (
+    <div className='flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border/70 bg-muted/15 py-10 text-center text-sm text-muted-foreground'>
+      <div className='flex size-9 items-center justify-center rounded-full bg-muted/60 text-muted-foreground/80'>
+        <Inbox className='size-4' />
+      </div>
+      <div>{children}</div>
+    </div>
+  )
 }
 
 /* ── hash 路由 ── */
@@ -110,7 +160,9 @@ export const go = (key: string) => { window.location.hash = '#/' + key }
 export function FmApp() {
   const route = useHashRoute()
   const [dark, setDark] = useState(() => localStorage.getItem('fm-v6-theme') === 'dark')
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('fm-v6-sidebar') === '1')
   const [online, setOnline] = useState(true)
+  const [activeModel, setActiveModel] = useState('')
   const [cmdOpen, setCmdOpen] = useState(false)
   const [confirmReq, setConfirmReq] = useState<ConfirmReq | null>(null)
   const assetVer = useRef('')
@@ -120,11 +172,15 @@ export function FmApp() {
     document.documentElement.classList.toggle('dark', dark)
     localStorage.setItem('fm-v6-theme', dark ? 'dark' : 'light')
   }, [dark])
+  useEffect(() => {
+    localStorage.setItem('fm-v6-sidebar', collapsed ? '1' : '0')
+  }, [collapsed])
 
   const ping = useCallback(async () => {
     try {
       const h: any = await fmGet('/api/health', 6000)
       setOnline(true)
+      if (h?.active_model) setActiveModel(String(h.active_model))
       const v = h?.asset_ver ? String(h.asset_ver) : ''
       if (v) {
         if (!assetVer.current) assetVer.current = v
@@ -150,79 +206,111 @@ export function FmApp() {
 
   const Page = PAGES[route] || PAGES.overview
   const current = ALL_ITEMS.find((i) => i.key === route)
+  const currentGroup = NAV.find((g) => g.items.some((i) => i.key === route))
 
   return (
     <div className='flex min-h-svh w-full bg-sidebar'>
       {/* 侧边栏 */}
-      <aside className='sticky top-0 hidden h-svh w-60 shrink-0 flex-col md:flex'>
-        <div className='flex h-14 items-center gap-2.5 px-4'>
-          <div className='flex size-8 items-center justify-center rounded-lg bg-primary text-[11px] font-extrabold text-primary-foreground'>FM</div>
-          <div className='leading-tight'>
-            <div className='text-sm font-semibold'>FM Studio</div>
-            <div className='text-[11px] text-muted-foreground'>Control Plane</div>
+      <aside className={cn('sticky top-0 hidden h-svh shrink-0 flex-col border-r border-sidebar-border/60 transition-[width] duration-200 md:flex', collapsed ? 'w-[68px]' : 'w-60')}>
+        <div className={cn('flex h-14 items-center gap-2.5 border-b border-sidebar-border/50 px-3.5', collapsed && 'justify-center px-2')}>
+          <div className='flex size-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary via-indigo-500 to-violet-600 text-[11px] font-extrabold tracking-tight text-white shadow-sm shadow-primary/25'>
+            FM
           </div>
+          {!collapsed && (
+            <div className='min-w-0 flex-1 leading-tight'>
+              <div className='truncate text-sm font-semibold tracking-tight'>FM Studio</div>
+              <div className='truncate text-[10px] font-medium tracking-wider text-muted-foreground uppercase'>Agent Console</div>
+            </div>
+          )}
         </div>
-        <nav className='flex-1 overflow-y-auto px-3 pb-4'>
+        <nav className='flex-1 overflow-y-auto px-2.5 pb-4'>
           {NAV.map((g) => (
             <div key={g.label} className='mt-4'>
-              <div className='px-2 pb-1.5 text-[11px] font-medium text-muted-foreground'>{g.label}</div>
-              {g.items.map((it) => {
-                const Icon = it.icon
-                const active = it.key === route
-                return (
-                  <a key={it.key} href={'#/' + it.key}
-                    className={cn('flex h-8 items-center gap-2.5 rounded-md px-2 text-sm transition-colors',
-                      active ? 'bg-background font-medium text-foreground shadow-xs ring-1 ring-border' : 'text-muted-foreground hover:bg-background/60 hover:text-foreground')}>
-                    <Icon className='size-4' />
-                    <span>{it.title}</span>
-                  </a>
-                )
-              })}
+              {!collapsed && (
+                <div className='px-2.5 pb-1.5 text-[10px] font-semibold tracking-wider text-muted-foreground/75 uppercase'>{g.label}</div>
+              )}
+              <div className='space-y-0.5'>
+                {g.items.map((it) => {
+                  const Icon = it.icon
+                  const active = it.key === route
+                  return (
+                    <a key={it.key} href={'#/' + it.key} title={collapsed ? it.title : undefined}
+                      className={cn(
+                        'group relative flex h-8.5 items-center gap-2.5 rounded-lg px-2.5 text-[13px] transition-all',
+                        collapsed && 'justify-center px-0',
+                        active
+                          ? 'bg-primary/10 font-semibold text-primary shadow-2xs ring-1 ring-primary/20'
+                          : 'text-muted-foreground hover:bg-background/80 hover:text-foreground',
+                      )}>
+                      {active && !collapsed && (
+                        <span className='absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-primary' />
+                      )}
+                      <Icon className={cn('size-4 shrink-0 transition-transform duration-150 group-hover:scale-105', active ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground')} />
+                      {!collapsed && <span className='truncate'>{it.title}</span>}
+                    </a>
+                  )
+                })}
+              </div>
             </div>
           ))}
         </nav>
-        <div className='border-t p-3'>
-          <div className='flex items-center gap-2.5 rounded-md px-2 py-1.5'>
-            <QQAvatar id={import.meta.env.VITE_FM_BOT_QQ || '1000000000'} name='FM' className='size-7' />
-            <div className='min-w-0 flex-1 leading-tight'>
-              <div className='truncate text-sm font-medium'>FM</div>
-              <div className='flex items-center gap-1.5 text-[11px] text-muted-foreground'>
-                <span className={cn('size-1.5 rounded-full', online ? 'bg-emerald-500' : 'bg-red-500')} />
-                {online ? '服务在线' : '连接断开'}
-              </div>
+        <div className='border-t border-sidebar-border/60 p-2.5'>
+          <div className={cn('flex items-center gap-2.5 rounded-xl bg-background/60 p-2 ring-1 ring-border/60', collapsed && 'justify-center p-1.5')}>
+            <div className='relative shrink-0'>
+              <QQAvatar id={import.meta.env.VITE_FM_BOT_QQ || '1000000000'} name='FM' className='size-7 ring-1 ring-border' />
+              <span className={cn('absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background', online ? 'bg-emerald-500' : 'bg-rose-500')} />
             </div>
-            <Button variant='ghost' size='icon' className='size-7' onClick={logout} title='退出登录'><LogOut className='size-3.5' /></Button>
+            {!collapsed && (
+              <>
+                <div className='min-w-0 flex-1 leading-tight'>
+                  <div className='flex items-center gap-1.5 text-xs font-semibold'>
+                    <span className='truncate'>FM Bot</span>
+                    <span className={cn('text-[10px] font-normal', online ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500')}>
+                      {online ? '在线' : '离线'}
+                    </span>
+                  </div>
+                  <div className='truncate font-mono text-[10px] text-muted-foreground'>{activeModel || 'Control Plane'}</div>
+                </div>
+                <Button variant='ghost' size='icon' className='size-7 shrink-0 text-muted-foreground hover:text-destructive' onClick={logout} title='退出登录'>
+                  <LogOut className='size-3.5' />
+                </Button>
+              </>
+            )}
           </div>
         </div>
       </aside>
 
       {/* 主内容 */}
       <div className='flex min-w-0 flex-1 flex-col md:py-2 md:pr-2'>
-        <main className='flex min-h-full flex-1 flex-col bg-background md:rounded-xl md:border md:shadow-xs'>
-          <header className='sticky top-0 z-20 flex h-14 items-center gap-3 border-b bg-background/85 px-4 backdrop-blur md:rounded-t-xl md:px-6'>
-            <div className='flex items-center gap-2 text-sm'>
-              <span className='text-muted-foreground'>FM Studio</span>
-              <span className='text-muted-foreground/50'>/</span>
-              <span className='font-medium'>{current?.title}</span>
+        <main className='flex min-h-full flex-1 flex-col bg-background md:rounded-2xl md:border md:border-border/80 md:shadow-sm'>
+          <header className='sticky top-0 z-20 flex h-14 items-center gap-3 border-b border-border/70 bg-background/80 px-4 backdrop-blur-md md:rounded-t-2xl md:px-6'>
+            <Button variant='ghost' size='icon' className='hidden size-8 text-muted-foreground hover:text-foreground md:inline-flex'
+              onClick={() => setCollapsed((c) => !c)} title={collapsed ? '展开侧栏' : '收起侧栏'}>
+              {collapsed ? <PanelLeftOpen className='size-4' /> : <PanelLeftClose className='size-4' />}
+            </Button>
+            <div className='flex items-center gap-1.5 text-sm'>
+              <span className='hidden text-muted-foreground sm:inline'>{currentGroup?.label || 'FM Studio'}</span>
+              <span className='hidden text-muted-foreground/40 sm:inline'>/</span>
+              <span className='font-semibold text-foreground'>{current?.title}</span>
             </div>
             <div className='ml-auto flex items-center gap-2'>
-              <Button variant='outline' size='sm' className='h-8 w-44 justify-start gap-2 text-muted-foreground sm:w-56' onClick={() => setCmdOpen(true)}>
-                <Search className='size-3.5' /><span className='text-xs'>快速跳转…</span>
-                <kbd className='ml-auto rounded border bg-muted px-1.5 font-mono text-[10px]'>⌘K</kbd>
+              <Button variant='outline' size='sm' className='h-8 w-40 justify-start gap-2 rounded-lg border-border/80 bg-muted/35 text-muted-foreground hover:bg-muted/60 sm:w-56' onClick={() => setCmdOpen(true)}>
+                <Search className='size-3.5' /><span className='text-xs'>快速跳转页面…</span>
+                <kbd className='ml-auto rounded border bg-background px-1.5 font-mono text-[10px] shadow-2xs'>⌘K</kbd>
               </Button>
-              <Button variant='outline' size='icon' className='size-8' onClick={() => setDark((d) => !d)} title='切换主题'>
-                {dark ? <Sun className='size-4' /> : <Moon className='size-4' />}
+              <Button variant='outline' size='icon' className='size-8 rounded-lg border-border/80 bg-muted/35 hover:bg-muted/60' onClick={() => setDark((d) => !d)} title='切换主题'>
+                {dark ? <Sun className='size-4 text-amber-400' /> : <Moon className='size-4' />}
               </Button>
             </div>
           </header>
           {/* 移动端导航 */}
-          <div className='flex gap-1 overflow-x-auto border-b px-3 py-2 md:hidden'>
+          <div className='flex gap-1.5 overflow-x-auto border-b px-3 py-2 no-scrollbar md:hidden'>
             {ALL_ITEMS.map((it) => (
-              <a key={it.key} href={'#/' + it.key} className={cn('shrink-0 rounded-md px-2.5 py-1 text-xs', it.key === route ? 'bg-primary text-primary-foreground' : 'text-muted-foreground')}>{it.title}</a>
+              <a key={it.key} href={'#/' + it.key} className={cn('shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors', it.key === route ? 'bg-primary text-primary-foreground shadow-2xs' : 'text-muted-foreground hover:bg-muted')}>{it.title}</a>
             ))}
           </div>
-          <div className='flex-1 px-4 py-6 md:px-8'>
-            <Page key={route} />
+          <div key={route} className='fm-page-enter flex-1 px-4 py-6 md:px-8'>
+            <Page />
           </div>
         </main>
       </div>
