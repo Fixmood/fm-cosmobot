@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { AlertTriangle, Check, Cpu, FileText, MessageSquare, Plus, RefreshCw, RotateCcw, Save, Search, Shield, SlidersHorizontal, Sparkles, Trash2, Wrench, Zap } from 'lucide-react'
+import { Check, Cpu, FileText, MessageSquare, Plus, RefreshCw, RotateCcw, Save, Search, Shield, SlidersHorizontal, Sparkles, Trash2, Zap } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -634,14 +634,10 @@ type PluginItemDef = {
 }
 
 const PLUGIN_ITEMS: PluginItemDef[] = [
-  { key: 'casual_punct_tune', group: 'expr', title: '闲聊口语标点微调（已停用空格代逗号）', desc: '单行短闲聊默认关闭空格代逗号（固定保留中间正常中文逗号、45 字以内短句自动去掉末尾句号）', defaultFalse: true, icon: MessageSquare },
   { key: 'motif_dedupe', group: 'expr', title: '口癖去重检测（最近 8 条）', desc: '自动提醒模型避开最近用过的高频口癖词，并限制成员风格仅做轻量点缀防刷屏', icon: Sparkles },
   { key: 'opener_suppress', group: 'expr', title: '开头语气词抑制（最近 4 条）', desc: '防止连续多轮都用“哈哈/嗯/哦”起手', icon: Zap },
   { key: 'short_reply_bias', group: 'expr', title: '拟人/标准双轨排版注入', desc: '已开拟人模式实时保持口语短句；未开拟人的群/私聊自动切回先破题后分组分条标准助手排版', icon: FileText },
-  { key: 'smart_flash_route', group: 'expr', title: '闲聊分级路由', desc: '日常短闲聊与轻量问答自动走订阅内 gemini-4-hydrogen-low 降级通道（省主额度、响应更快），复杂任务仍走主模型', icon: Zap },
   { key: 'judge_low_route', group: 'expr', title: '裁判/前置判定走 Low 通道', desc: '主动插话判定、路由分类等轻量裁判请求统一走 low 通道，避免占用主模型高配额', icon: Zap },
-  { key: 'casual_low_route', group: 'expr', title: '纯闲聊强制 Low 路由（默认关闭）', desc: '开启后更积极把普通纯闲聊直接分配给 low 通道，进一步节省主模型用量', defaultFalse: true, icon: Zap },
-  { key: 'casual_light_tools', group: 'expr', title: '闲聊轻量工具集（默认关闭）', desc: '开启后纯闲聊仅挂载基础检索/记忆等轻量工具；关闭时全量工具完整透出说明（不截断）', defaultFalse: true, icon: Wrench },
   { key: 'chat_singleflight', group: 'expr', title: '同群并发防抢话排队', desc: '同一群聊短时间内连续收到多条提问时顺序排队并合并上下文，避免同时抢答重复插话', icon: MessageSquare },
   { key: 'memory_rag_enabled', group: 'expr', title: '本地记忆轻量 RAG 检索', desc: '复杂问答自动按当前群聊/提问人隔离召回自省笔记与群记忆，减少瞎编', icon: FileText },
   { key: 'emoji_react_enabled', group: 'expr', title: 'QQ 全群原消息贴表情确认', desc: '群友发起查询/画图/重活或思考超 2.8 秒时，自动给对方原消息贴应景系统表情（无声接单）', icon: Sparkles },
@@ -649,11 +645,17 @@ const PLUGIN_ITEMS: PluginItemDef[] = [
   { key: 'strict_owner_auth', group: 'guard', title: '主人 QQ 号硬鉴权', desc: '严格校验真实发送者 QQ 号，主人白名单直接放行免确认，仅锁定核心系统/小号私信与外发写操作', icon: Shield },
   { key: 'guardrails_enabled', group: 'guard', title: '输入隔离、脱敏与全群人设护栏', desc: '外部内容防注入、敏感凭证自动脱敏，并保护全群人设不被乱改（群友个人风格完全开放给本人）', icon: Shield },
   { key: 'upstream_error_mask', group: 'guard', title: '上游报错防泄漏', desc: '遇到策略或超时异常时替换为自然口语，不吐英文原文', icon: Shield },
-  { key: 'allow_admin_tools', group: 'guard', title: '高危运维与小号外发直通（默认关闭）', desc: '常规日程提醒、沙箱、B站/抖音阅读全员直接可用；宿主机终端/改配/小号发评动态仍仅限主人调用', defaultFalse: true, icon: Wrench },
 ]
 
+const DISABLED_LEGACY_PLUGINS = {
+  casual_punct_tune: false,
+  casual_low_route: false,
+  casual_light_tools: false,
+  allow_admin_tools: false,
+}
+
 export function PluginsPage() {
-  const [cfg, setCfg] = useState<Record<string, any>>({ casual_max_chars: 30 })
+  const [cfg, setCfg] = useState<Record<string, any>>({})
   const [stats, setStats] = useState<Record<string, number>>({})
   const [traces, setTraces] = useState<any[]>([])
   const [activeModel, setActiveModel] = useState('')
@@ -663,7 +665,7 @@ export function PluginsPage() {
   const loadData = () => {
     fmGet('/api/v2/plugins').then((r) => {
       const p = r?.plugins || {}
-      const init: Record<string, any> = { casual_max_chars: Number(p.casual_max_chars || 30) }
+      const init: Record<string, any> = {}
       PLUGIN_ITEMS.forEach((it) => { init[it.key] = it.defaultFalse ? !!p[it.key] : p[it.key] !== false })
       setCfg(init)
       setStats(r?.stats || {})
@@ -682,7 +684,7 @@ export function PluginsPage() {
     setCfg(next)
     setBusyKey(key)
     try {
-      await fmPost('/api/v2/plugins', next)
+      await fmPost('/api/v2/plugins', { ...DISABLED_LEGACY_PLUGINS, ...next })
       toast.success(label)
     } catch (e: any) {
       setCfg(prev)
@@ -693,21 +695,18 @@ export function PluginsPage() {
   }
 
   const preset = (mode: 'eco' | 'all') => {
-    const next: Record<string, any> = { casual_max_chars: Number(cfg.casual_max_chars || 30) }
+    const next: Record<string, any> = {}
     PLUGIN_ITEMS.forEach((it) => {
-      next[it.key] = mode === 'all' ? !it.defaultFalse : (it.key === 'upstream_error_mask' || it.key === 'chat_singleflight')
+      next[it.key] = mode === 'all' ? !it.defaultFalse : (it.group === 'guard' || it.key === 'chat_singleflight' || it.key === 'judge_low_route')
     })
-    applyConfig(next, mode === 'all' ? '已切换至全功能增强（热生效）' : '已切换至极简省流（热生效）')
+    applyConfig(next, mode === 'all' ? '已切换至全功能增强（热生效）' : '已切换至精简省流（热生效）')
   }
 
   if (!loaded) return <PageSkeleton variant='cards' />
 
   const enabledCount = PLUGIN_ITEMS.filter((it) => !!cfg[it.key]).length
-  const maxChars = Number(cfg.casual_max_chars || 30)
   const statKeyMap: Record<string, string> = {
-    smart_flash_route: 'flash_routed',
     judge_low_route: 'judge_low_routed',
-    casual_low_route: 'casual_low_routed',
     chat_singleflight: 'chat_serialized',
     memory_rag_enabled: 'rag_hits',
     emoji_react_enabled: 'emoji_reacted',
@@ -716,9 +715,7 @@ export function PluginsPage() {
     guardrails_enabled: 'guardrail_redacted',
   }
   const statLabelMap: Record<string, string> = {
-    smart_flash_route: 'Flash 分流已命中',
     judge_low_route: '裁判 Low 已命中',
-    casual_low_route: '纯闲聊 Low 命中',
     chat_singleflight: '并发排队已拦截',
     memory_rag_enabled: '记忆 RAG 已召回',
     emoji_react_enabled: '表情表态已触发',
@@ -727,8 +724,8 @@ export function PluginsPage() {
     guardrails_enabled: '敏感词已脱敏',
   }
   const groups: { id: 'expr' | 'guard'; title: string; badge: string }[] = [
-    { id: 'expr', title: '口语表达与智能路由', badge: `${PLUGIN_ITEMS.filter((x) => x.group === 'expr').length} 项` },
-    { id: 'guard', title: '安全与工具防护', badge: `${PLUGIN_ITEMS.filter((x) => x.group === 'guard').length} 项` },
+    { id: 'expr', title: '口语表达与智能调度', badge: `${PLUGIN_ITEMS.filter((x) => x.group === 'expr').length} 项` },
+    { id: 'guard', title: '安全与护栏防线', badge: `${PLUGIN_ITEMS.filter((x) => x.group === 'guard').length} 项` },
   ]
 
   return (
@@ -753,21 +750,20 @@ export function PluginsPage() {
               <Badge variant='outline' className='text-[11px]'>{grp.badge}</Badge>
             </div>
           </div>
-          <div className='grid gap-4 md:grid-cols-2'>
+          <div className={cn('grid gap-4', grp.id === 'guard' ? 'md:grid-cols-3' : 'md:grid-cols-2')}>
             {PLUGIN_ITEMS.filter((it) => it.group === grp.id).map((it) => {
               const on = !!cfg[it.key]
               const Icon = it.icon
-              const isDangerOn = it.key === 'allow_admin_tools' && on
               return (
                 <Card key={it.key}
                   className={cn('fm-card-elevated relative overflow-hidden',
-                    isDangerOn ? 'border-amber-500/70 bg-amber-500/5 ring-1 ring-amber-500/40' : (on ? 'border-primary/45 bg-primary/[0.02]' : 'opacity-85 hover:opacity-100'))}>
-                  {on && !isDangerOn && <span className='absolute inset-y-3 left-0 w-0.5 rounded-r bg-primary' />}
+                    on ? 'border-primary/45 bg-primary/[0.02]' : 'opacity-85 hover:opacity-100')}>
+                  {on && <span className='absolute inset-y-3 left-0 w-0.5 rounded-r bg-primary' />}
                   <CardHeader className='flex flex-row items-start justify-between gap-3 pb-3'>
                     <div className='flex items-start gap-3 min-w-0'>
                       <div className={cn('mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl border transition-colors',
-                        isDangerOn ? 'bg-amber-500 text-white border-amber-500' : (on ? 'bg-primary/12 text-primary border-primary/25' : 'bg-muted text-muted-foreground'))}>
-                        {isDangerOn ? <AlertTriangle className='size-4' /> : <Icon className='size-4' />}
+                        on ? 'bg-primary/12 text-primary border-primary/25' : 'bg-muted text-muted-foreground')}>
+                        <Icon className='size-4' />
                       </div>
                       <div className='min-w-0'>
                         <CardTitle className='text-base'>{it.title}</CardTitle>
@@ -780,21 +776,6 @@ export function PluginsPage() {
                   <CardContent className='pt-0'>
                     <div className='flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs text-muted-foreground'>
                       <span>{statLabelMap[it.key] || '本次运行已触发'} <b className='font-mono text-foreground'>{stats[statKeyMap[it.key] || it.key] || 0}</b> 次</span>
-                      {it.key === 'casual_punct_tune' && (
-                        <div className='flex items-center gap-1'>
-                          <span>阈值</span>
-                          {[20, 30, 45].map((n) => (
-                            <Button key={n} type='button' size='sm' variant={maxChars === n ? 'default' : 'outline'}
-                              disabled={!on || !!busyKey} className='h-6 px-2 font-mono text-[11px]'
-                              onClick={() => applyConfig({ ...cfg, casual_max_chars: n }, `标点微调字数阈值已设为 ${n} 字`, 'casual_max_chars')}>
-                              {n}字
-                            </Button>
-                          ))}
-                        </div>
-                      )}
-                      {it.key === 'allow_admin_tools' && (
-                        <span className='font-mono text-[11px]'>{isDangerOn ? '⚠ 已暴露高危工具' : '临时唤醒暗号：#admin'}</span>
-                      )}
                     </div>
                   </CardContent>
                 </Card>
