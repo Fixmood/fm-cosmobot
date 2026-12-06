@@ -225,6 +225,22 @@ decideToSpeak now scope message = do
   if Text.null (Text.strip persona)
     then pure Nothing
     else do
+      -- 最近 25 分钟内刚有过互动/回复时保持安静，避免正在等慢工具或热聊时突然冒泡插话。
+      veryRecent <- ChatLog.queryChat message Nothing 1 True (ChatLog.ChatLogTimeRange (Just (addUTCTime (negate (25 * 60)) now)) Nothing)
+      if not (null veryRecent)
+        then pure Nothing
+        else decideWithRecent now scope message persona
+
+decideWithRecent
+  :: ( LLM.LLM :> es
+     , ChatLog.ChatLog :> es
+     )
+  => UTCTime
+  -> Text
+  -> IncomingMessage
+  -> Text
+  -> Eff es (Maybe Text)
+decideWithRecent now scope message persona = do
       -- 看最近 12 条再决定说什么。只看最后一条会让主动发言和上一轮脱节，
       -- 用户实测「它像是突然冒出来一句」。
       recent <- ChatLog.queryChat message Nothing 12 True (ChatLog.ChatLogTimeRange (Just (addUTCTime (negate (6 * 3600)) now)) Nothing)

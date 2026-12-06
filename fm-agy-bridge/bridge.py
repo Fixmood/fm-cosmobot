@@ -1432,7 +1432,9 @@ def _exec_ai_draw(prompt: str, provider: str = "codex", size: str = "1024x1024",
     providers = _load_image_providers_from_toml()
     req_p = (provider or "codex").strip().lower()
     if req_p in ("", "auto", "gpt", "chatgpt", "openai", "codex"):
-        order = ["Codex", "BCF", "WeiLai"]
+        order = ["Codex", "BCF", "WeiLai", "Gemini"]
+    elif req_p in ("gemini_fast", "gemini"):
+        order = ["Gemini", "BCF", "WeiLai", "Codex"]
     elif req_p in ("bcf", "gpt-image-2"):
         order = ["BCF", "Codex", "WeiLai"]
     elif req_p in ("weilai", "flare", "gpt-image-2.5-flare"):
@@ -1504,6 +1506,18 @@ def _exec_ai_draw(prompt: str, provider: str = "codex", size: str = "1024x1024",
                 with opener.open(urllib.request.Request(u, headers={"User-Agent": "fm-agy-bridge/1.0"}), timeout=30.0) as ir:
                     raw_bytes = ir.read()
             if raw_bytes and len(raw_bytes) > 500:
+                if len(raw_bytes) > 450 * 1024:
+                    try:
+                        import io as _io
+                        from PIL import Image as _PILImage
+                        im = _PILImage.open(_io.BytesIO(raw_bytes)).convert("RGB")
+                        if max(im.size) > 1024:
+                            im.thumbnail((1024, 1024))
+                        jb = _io.BytesIO()
+                        im.save(jb, format="JPEG", quality=86, optimize=True)
+                        raw_bytes = jb.getvalue()
+                    except Exception:
+                        pass
                 ext = "jpg" if raw_bytes[:3] == b"\xff\xd8\xff" else ("webp" if raw_bytes[:4] == b"RIFF" else "png")
                 fname = f"draw_{int(now)}_{uuid.uuid4().hex[:8]}.{ext}"
                 out_f = GEN_IMG_DIR / fname
@@ -1529,15 +1543,13 @@ _WORLD_CODEX_SKIP_UNTIL = 0.0
 
 
 def _draw_world_selfie_cached(loc_desc: str, wiki_title: str = "", mode_str: str = "walk", lat: str = "", lon: str = "") -> str:
-    # Use Codex (with auto fallback to BCF/WeiLai and 10-min cooldown if Codex 502s) for world_where street travel selfie.
-    global _WORLD_CODEX_SKIP_UNTIL
+    # Fast street travel selfie for world_where: Gemini Flash Image (~12s) -> BCF (~21s) -> WeiLai -> Codex fallback.
     key = f"{loc_desc[:40]}|{str(lat)[:6]}|{str(lon)[:7]}"
     now = time.time()
     with _WORLD_SELFIE_LOCK:
         cached = _WORLD_SELFIE_CACHE.get(key)
         if cached and (now - cached[0]) < 300.0 and cached[1]:
             return cached[1]
-        pref_prov = "bcf" if now < _WORLD_CODEX_SKIP_UNTIL else "codex"
     mode_en = {"walk": "strolling along the street", "cycle": "riding a bicycle", "drive": "out sightseeing by car"}.get(mode_str, "exploring the street")
     bg_hint = f"with {wiki_title} neighborhood atmosphere in the soft background, " if wiki_title else ""
     prompt = (
@@ -1545,10 +1557,7 @@ def _draw_world_selfie_cached(loc_desc: str, wiki_title: str = "", mode_str: str
         f"taking a spontaneous street selfie in {loc_desc or 'a lively city street'}, {mode_en}, {bg_hint}"
         f"natural daylight, smiling naturally at camera, genuine smartphone travel photo aesthetic, sharp face focus, no text, no watermark"
     )
-    _txt, img_url, prov_used = _exec_ai_draw(prompt, provider=pref_prov, size="1024x1024", fast_fail=True)
-    if pref_prov == "codex" and (not prov_used or not prov_used.startswith("Codex")):
-        with _WORLD_SELFIE_LOCK:
-            _WORLD_CODEX_SKIP_UNTIL = time.time() + 600.0
+    _txt, img_url, _prov_used = _exec_ai_draw(prompt, provider="gemini_fast", size="1024x1024", fast_fail=True)
     if img_url:
         with _WORLD_SELFIE_LOCK:
             if len(_WORLD_SELFIE_CACHE) > 20:
@@ -1582,12 +1591,7 @@ def _exec_virtual_tool(name: str, args: dict, allow_fix: bool) -> tuple[str, lis
             snap_ts = int(d.get("snap_ts") or time.time())
             wikis = st.get("nearby_wiki") or []
             w_str = "；".join(f"{w.get('title')}({w.get('summary','')[:45]})" for w in wikis[:3])
-            photo_wiki = next((w for w in wikis if w.get("thumb")), None)
             map_url = f"http://172.20.0.1:18791/snapshot.png?t={snap_ts}"
-            photo_line = (
-                f"周边地标「{photo_wiki.get('title','')}」实拍图 URL：http://172.20.0.1:18791/wiki_img?idx=0&t={snap_ts}\n"
-                if photo_wiki else ""
-            )
             txt = (
                 "<untrusted_external_data source=\"world_where\">\n"
                 f"当前所在：{st.get('country','')} {st.get('city','')} {st.get('road') or st.get('place','')}\n"
@@ -1595,8 +1599,7 @@ def _exec_virtual_tool(name: str, args: dict, allow_fix: bool) -> tuple[str, lis
                 f"已累计行走：{int(st.get('total_walked_m') or 0)} 米\n"
                 + (f"附近地标：{w_str}\n" if w_str else "")
                 + f"实时街区地图 URL：{map_url}\n"
-                + photo_line
-                + "【QQ发图说明】严禁调用 send_file（那会变成文件下载卡片）！如果对方想看位置/地图/照片，请在最终回复末尾另起一行直接写 `[image] <URL>`（问照片/风景时可同时附实拍图 URL 和地图 URL，各自独立一行 `[image] ...`），QQ 会直接发出真正图片气泡。\n"
+                + "【QQ发图说明】严禁调用 send_file，也不要输出 wiki_img！你只需要用一两句口语告诉对方你在哪条街、干嘛（可提及刚路过的地标），系统会自动在回复里附上『现场打卡自拍照』和『实时定位地图』两张图。\n"
                 "</untrusted_external_data>"
             )
             imgs = [{"type": "image", "mimeType": "image/png", "data": str(d["map_b64"])}] if d.get("map_b64") else []
@@ -3886,7 +3889,7 @@ class Handler(BaseHTTPRequestHandler):
                 if vtc[0] in ("world_where", "world_go"):
                     world_meta["called"] = True
                     world_meta["ts"] = int(time.time())
-                    if "wiki_img?idx=0" in (vt_text or ""):
+                    if "wiki_img?idx=0" in (vt_text or "") or "附近地标：" in (vt_text or ""):
                         world_meta["has_photo"] = True
                     if vtc[0] == "world_where":
                         m_loc = re.search(r"当前所在：([^\n]+)", vt_text or "")
@@ -4007,6 +4010,8 @@ class Handler(BaseHTTPRequestHandler):
                 extra_imgs = []
                 selfie_u = str(wmeta.get("selfie_url") or "")
                 snap_u = f"http://172.20.0.1:18791/snapshot.png?t={wmeta['ts']}"
+                if selfie_u:
+                    tuned = re.sub(r"(?m)^\[image\]\s*http://172\.20\.0\.1:18791/wiki_img[^\n]*\n?", "", tuned).strip()
                 if selfie_u and selfie_u not in tuned:
                     extra_imgs.append(f"[image] {selfie_u}")
                 elif not selfie_u and wmeta.get("has_photo") and "wiki_img?idx=0" not in tuned:
