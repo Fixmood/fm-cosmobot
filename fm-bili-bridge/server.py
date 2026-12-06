@@ -562,7 +562,7 @@ def _append_action(item: dict) -> None:
         except Exception:
             cur = []
         cur.insert(0, item)
-        ACTIONS_FILE.write_text(json.dumps(cur[:30], ensure_ascii=False, indent=2), encoding="utf-8")
+        ACTIONS_FILE.write_text(json.dumps(cur[:200], ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _generate_fm_comment(video: dict) -> str:
@@ -1167,21 +1167,28 @@ def _check_and_reserve_write(bypass_switch: bool = False) -> tuple[str, dict]:
     return csrf, cfg
 
 
-def post_comment(target: str, message: str, root: int = 0, parent: int = 0, source: str = "admin") -> dict:
+def post_comment(target: str, message: str, root: int = 0, parent: int = 0, source: str = "admin", title_hint: str = "") -> dict:
     msg = re.sub(r"\s+", " ", str(message or "")).strip()[:500]
     if not msg:
         raise ValueError("评论内容不能为空")
     csrf, cfg = _check_and_reserve_write(bypass_switch=False)
     bvid, aid_str = resolve_video_id(target)
+    vtitle = str(title_hint or "").strip()
     if not aid_str and bvid:
         v = _api_get("https://api.bilibili.com/x/web-interface/view", {"bvid": bvid}, timeout=8)
         if v.get("code") == 0 and v.get("data"):
             aid_str = str(v["data"].get("aid") or "")
-            vtitle = str(v["data"].get("title") or "")
-        else:
-            vtitle = ""
-    else:
-        vtitle = ""
+            vtitle = str(v["data"].get("title") or "") or vtitle
+    elif aid_str and not vtitle:
+        v = _api_get("https://api.bilibili.com/x/web-interface/view", {"aid": aid_str}, timeout=8)
+        if v.get("code") == 0 and v.get("data"):
+            bvid = bvid or str(v["data"].get("bvid") or "")
+            vtitle = str(v["data"].get("title") or "") or vtitle
+    if not vtitle and bvid:
+        for rr in _load_records():
+            if rr.get("bvid") == bvid and rr.get("title"):
+                vtitle = str(rr["title"])
+                break
     if not aid_str:
         raise ValueError("未找到目标视频的有效 aid / BV号")
 
@@ -1196,6 +1203,7 @@ def post_comment(target: str, message: str, root: int = 0, parent: int = 0, sour
         form["root"] = int(root)
     if parent:
         form["parent"] = int(parent)
+    base_url = f"https://www.bilibili.com/video/{bvid or ('av' + aid_str)}"
     res = _api_post("https://api.bilibili.com/x/v2/reply/add", form_data=form, timeout=12.0)
     code = int(res.get("code") if res.get("code") is not None else -1)
     if code != 0:
@@ -1205,26 +1213,55 @@ def post_comment(target: str, message: str, root: int = 0, parent: int = 0, sour
             12051: "请勿发送重复评论内容 (12051)",
             12025: "评论字数过多或包含限制词 (12025)",
         }
-        raise RuntimeError(err_map.get(code) or f"B 站拒绝发评（code={code}: {res.get('message') or ''}）")
+        err_msg = err_map.get(code) or f"B 站拒绝发评（code={code}: {res.get('message') or ''}）"
+        _append_action({
+            "id": f"act_{int(time.time() * 1000)}",
+            "ts": time.time(),
+            "time_str": time.strftime("%m-%d %H:%M", time.localtime()),
+            "kind": "comment",
+            "source": source,
+            "target": bvid or f"av{aid_str}",
+            "title": vtitle[:80],
+            "text": msg,
+            "url": base_url,
+            "ok": False,
+            "error": err_msg[:140],
+        })
+        raise RuntimeError(err_msg)
     rpid = int(((res.get("data") or {}).get("rpid")) or 0)
     _save_cfg({
         "write_date": _today_str(),
         "write_count_today": int(cfg.get("write_count_today") or 0) + 1,
         "last_write_at": time.time(),
     })
-    url = f"https://www.bilibili.com/video/{bvid or ('av' + aid_str)}" + (f"#reply{rpid}" if rpid else "")
+    t_str = time.strftime("%m-%d %H:%M", time.localtime())
+    url = base_url + (f"#reply{rpid}" if rpid else "")
     _append_action({
         "id": f"act_{int(time.time() * 1000)}",
         "ts": time.time(),
-        "time_str": time.strftime("%m-%d %H:%M"),
+        "time_str": t_str,
         "kind": "comment",
         "source": source,
         "target": bvid or f"av{aid_str}",
         "title": vtitle[:80],
         "text": msg,
         "url": url,
+        "rpid": rpid,
+        "ok": True,
     })
-    return {"ok": True, "rpid": rpid, "bvid": bvid, "aid": int(aid_str), "url": url, "message": "B 站评论发送成功！"}
+    if bvid:
+        recs = _load_records()
+        changed = False
+        for rr in recs:
+            if rr.get("bvid") == bvid:
+                rr["posted_reply"] = msg
+                rr["posted_reply_url"] = url
+                rr["posted_reply_time"] = t_str
+                rr["posted_reply_source"] = source
+                changed = True
+        if changed:
+            _save_records(recs)
+    return {"ok": True, "rpid": rpid, "bvid": bvid, "aid": int(aid_str), "title": vtitle[:80], "url": url, "message": "B 站评论发送成功！"}
 
 
 def post_dynamic(text: str, source: str = "admin") -> dict:
@@ -1243,7 +1280,21 @@ def post_dynamic(text: str, source: str = "admin") -> dict:
     res = _api_post(f"https://api.bilibili.com/x/dynamic/feed/create/dyn?csrf={urllib.parse.quote(csrf)}", json_data=payload, timeout=12.0)
     code = int(res.get("code") if res.get("code") is not None else -1)
     if code != 0:
-        raise RuntimeError(f"发送 B 站动态失败（code={code}: {res.get('message') or ''}）")
+        err_dyn = f"发送 B 站动态失败（code={code}: {res.get('message') or ''}）"
+        _append_action({
+            "id": f"act_{int(time.time() * 1000)}",
+            "ts": time.time(),
+            "time_str": time.strftime("%m-%d %H:%M", time.localtime()),
+            "kind": "dynamic",
+            "source": source,
+            "target": "dynamic",
+            "title": "文字动态",
+            "text": txt,
+            "url": "https://t.bilibili.com/",
+            "ok": False,
+            "error": err_dyn[:140],
+        })
+        raise RuntimeError(err_dyn)
     dyn_id = str(((res.get("data") or {}).get("dyn_id_str")) or ((res.get("data") or {}).get("dyn_id")) or "")
     _save_cfg({
         "write_date": _today_str(),
@@ -1254,13 +1305,14 @@ def post_dynamic(text: str, source: str = "admin") -> dict:
     _append_action({
         "id": f"act_{int(time.time() * 1000)}",
         "ts": time.time(),
-        "time_str": time.strftime("%m-%d %H:%M"),
+        "time_str": time.strftime("%m-%d %H:%M", time.localtime()),
         "kind": "dynamic",
         "source": source,
         "target": dyn_id or "dynamic",
         "title": "文字动态",
         "text": txt,
         "url": url,
+        "ok": True,
     })
     return {"ok": True, "dyn_id": dyn_id, "url": url, "message": "B 站动态发布成功！"}
 
@@ -1315,7 +1367,7 @@ def _run_auto_cruise_once(reason: str = "schedule") -> dict:
 
         # 巡航自动顺手发评论（仅定时巡航 + 双开关开启 + 独立日上限 + 防重复 + 风控自动熔断）
         if (
-            reason == "schedule"
+            reason in ("schedule", "manual_trigger")
             and cfg_after.get("auto_comment_enabled")
             and cfg_after.get("write_enabled")
             and int(cfg_after.get("auto_comment_count_today") or 0) < int(cfg_after.get("auto_comment_daily_limit") or 2)
@@ -1326,14 +1378,14 @@ def _run_auto_cruise_once(reason: str = "schedule") -> dict:
                 cd_sec = int(cfg_after.get("write_cooldown_sec") or 120)
                 last_w = float(cfg_after.get("last_write_at") or 0.0)
                 if time.time() - last_w >= cd_sec and check_nav_status(force=False).get("logged_in"):
-                    done_bvids = {str(a.get("target") or "") for a in _load_actions() if a.get("kind") == "comment"}
+                    done_bvids = {str(a.get("target") or "") for a in _load_actions() if a.get("kind") == "comment" and a.get("ok", True)}
                     reply_pool = [v for v in videos if v.get("bvid") and str(v.get("bvid")) not in done_bvids]
                     reply_pool.sort(key=lambda v: (1 if v.get("subtitle") or v.get("comments") else 0, int((v.get("stat") or {}).get("view") or 0)), reverse=True)
                     if reply_pool:
                         target_v = reply_pool[0]
                         reply_txt = _generate_bili_reply_text(target_v)
                         if reply_txt:
-                            post_comment(target=str(target_v["bvid"]), message=reply_txt, source="auto")
+                            post_comment(target=str(target_v["bvid"]), message=reply_txt, source="auto", title_hint=str(target_v.get("title") or ""))
                             updates["auto_comment_date"] = _today_str()
                             updates["auto_comment_count_today"] = int(cfg_after.get("auto_comment_count_today") or 0) + 1
                             updates["auto_comment_last_error"] = ""
@@ -1458,7 +1510,7 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": True,
                 "records": out_recs,
                 "stats": stats,
-                "actions": _load_actions()[:15],
+                "actions": _load_actions()[:50],
             })
             return
 

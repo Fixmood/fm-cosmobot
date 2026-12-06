@@ -2036,7 +2036,7 @@ export function BiliPage() {
             {autoCfg?.auto_comment_enabled && (
               <div className='flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/25 bg-primary/5 px-3 py-2 text-xs'>
                 <div className='text-[11px] text-muted-foreground leading-relaxed'>
-                  <span className='font-medium text-foreground'>定时顺手留评</span>：每轮选 1 条未评视频发 1 句观后感短评，遇风控验证自动熔断关闭
+                  <span className='font-medium text-foreground'>巡航顺手留评</span>：定时与立即刷一轮均会选 1 条未评视频发 1 句观后感短评，遇风控自动熔断关闭
                   {(!st?.logged_in || !autoCfg?.write_enabled) && (
                     <span className='ml-1.5 text-amber-600 dark:text-amber-400'>（需已登录小号且开启下方小号互动）</span>
                   )}
@@ -2172,21 +2172,49 @@ export function BiliPage() {
                 当前登录态：{st?.logged_in ? <b className='text-emerald-600 dark:text-emerald-400'>{st.nickname} (Lv{st.level})</b> : <span className='text-amber-600 dark:text-amber-400'>未登录小号（只读可用）</span>}
                 {' · '}今日已发：<b className='font-mono text-foreground'>{autoCfg?.write_count_today || 0}/{autoCfg?.write_daily_limit || 6}</b>
               </div>
-              {actions.length > 0 && (
-                <div className='border-t pt-2 space-y-1'>
-                  <div className='font-medium text-foreground'>最近发送记录：</div>
-                  {actions.slice(0, 3).map((a: any) => (
-                    <div key={a.id} className='flex items-center justify-between gap-2 text-[11px]'>
-                      <span className='truncate text-muted-foreground'>
-                        [{a.kind === 'dynamic' ? '动态' : (a.source === 'auto' ? '巡航评论' : '评论')}] {a.text}
-                      </span>
-                      <a href={a.url} target='_blank' rel='noreferrer' className='shrink-0 text-primary hover:underline inline-flex items-center gap-0.5'>
-                        直达<ExternalLink className='size-2.5' />
-                      </a>
-                    </div>
-                  ))}
+              <div className='border-t pt-2.5 space-y-2'>
+                <div className='flex items-center justify-between'>
+                  <span className='font-medium text-foreground'>发评与互动记录（{actions.length}）</span>
+                  {actions.length === 0 && <span className='text-[10px] text-muted-foreground'>暂无发出记录</span>}
                 </div>
-              )}
+                {actions.length > 0 && (
+                  <div className='max-h-56 overflow-y-auto space-y-2 pr-1'>
+                    {actions.map((a: any) => {
+                      const srcLabel = a.source === 'auto' ? '巡航自动' : (a.source === 'qq' ? 'QQ指令' : '后台手动')
+                      const ok = a.ok !== false
+                      return (
+                        <div key={a.id} className='rounded-lg border bg-background/80 p-2 text-[11px] space-y-1'>
+                          <div className='flex items-center justify-between gap-2'>
+                            <div className='flex items-center gap-1.5 min-w-0'>
+                              <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${a.source === 'auto' ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground'}`}>
+                                {srcLabel}
+                              </span>
+                              <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${ok ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400' : 'bg-rose-500/15 text-rose-700 dark:text-rose-400'}`}>
+                                {ok ? (a.kind === 'dynamic' ? '动态已发' : '评论已发') : '发送受阻'}
+                              </span>
+                              <span className='font-mono text-[10px] text-muted-foreground truncate'>{a.time_str || ''}</span>
+                            </div>
+                            {a.url && (
+                              <a href={a.url} target='_blank' rel='noreferrer' className='shrink-0 text-primary hover:underline inline-flex items-center gap-0.5 text-[10px]'>
+                                直达<ExternalLink className='size-2.5' />
+                              </a>
+                            )}
+                          </div>
+                          {(a.title || a.target) && (
+                            <div className='truncate text-[10px] text-muted-foreground' title={a.title || a.target}>
+                              目标：{a.title ? `${a.title} (${a.target})` : a.target}
+                            </div>
+                          )}
+                          <div className='text-foreground/95 leading-relaxed break-words'>「{a.text}」</div>
+                          {!ok && a.error && (
+                            <div className='text-[10px] text-rose-600 dark:text-rose-400'>原因：{a.error}</div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className='lg:col-span-7 space-y-2.5'>
@@ -2326,6 +2354,27 @@ export function BiliPage() {
                           {rec.comment}
                         </div>
                       )}
+                      {(() => {
+                        const matched = !rec.posted_reply ? actions.find((a: any) => a.kind === 'comment' && a.ok !== false && a.target === rec.bvid) : null
+                        const replyTxt = rec.posted_reply || matched?.text
+                        const replyUrl = rec.posted_reply_url || matched?.url || rec.url
+                        const replyTime = rec.posted_reply_time || matched?.time_str || ''
+                        const replySrc = (rec.posted_reply_source || matched?.source) === 'auto' ? '巡航自动' : ((rec.posted_reply_source || matched?.source) === 'qq' ? 'QQ指令' : '小号发出')
+                        if (!replyTxt) return null
+                        return (
+                          <div className='rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-emerald-900 dark:text-emerald-200'>
+                            <div className='flex items-center justify-between gap-2 mb-0.5'>
+                              <span className='inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400 text-[10px]'>
+                                <MessageSquare className='size-3' />已发评论 · {replySrc}{replyTime ? ` (${replyTime})` : ''}
+                              </span>
+                              <a href={replyUrl} target='_blank' rel='noreferrer' className='inline-flex items-center gap-0.5 text-[10px] text-emerald-700 dark:text-emerald-300 hover:underline'>
+                                去评论区<ExternalLink className='size-2.5' />
+                              </a>
+                            </div>
+                            <div className='break-words'>{replyTxt}</div>
+                          </div>
+                        )
+                      })()}
                     </div>
                   </div>
                 )
