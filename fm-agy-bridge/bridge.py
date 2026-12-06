@@ -1040,9 +1040,10 @@ _HEAVY_ANNOUNCE_TOOLS = {
     "ai_draw", "image_generate", "image_edit",
     "douyin_browse", "douyin_search", "douyin_inspect",
     "bili_hot", "bili_search", "bili_inspect",
+    "search_web", "fetch_url",
     "world_where", "world_go",
-    "qzone_publish",
-    "sandbox", "run_bash",
+    "qzone_publish", "qzone_read",
+    "chat_search", "sender_log", "sandbox", "run_bash",
 }
 
 _TOOL_EMOJI_MAP = {
@@ -4707,9 +4708,24 @@ class Handler(BaseHTTPRequestHandler):
             default=-1,
         )
         _tail_msgs = (messages or [])[_last_u_idx + 1:] if _last_u_idx >= 0 else []
-        has_tool_result = ("[TOOL_RESULT" in (base_prompt or "")[-3600:]) or any(
-            isinstance(m, dict) and str(m.get("role") or "").lower() == "tool"
+        _last_u_txt = _extract_msg_text((messages or [])[_last_u_idx].get("content")) if _last_u_idx >= 0 else ""
+        _tail_tool_msgs = [
+            m for m in _tail_msgs
+            if isinstance(m, dict) and str(m.get("role") or "").lower() == "tool"
+        ]
+        _tail_non_enable_calls = any(
+            str(((tc.get("function") or {}).get("name") or "")) not in ("", "tool_enable")
             for m in _tail_msgs
+            if isinstance(m, dict) and str(m.get("role") or "").lower() == "assistant"
+            for tc in (m.get("tool_calls") or [])
+            if isinstance(tc, dict)
+        )
+        _has_assistant_calls = any(
+            isinstance(m, dict) and str(m.get("role") or "").lower() == "assistant" and bool(m.get("tool_calls"))
+            for m in _tail_msgs
+        )
+        has_tool_result = ("[TOOL_RESULT" in _last_u_txt) or (
+            bool(_tail_tool_msgs) and (_tail_non_enable_calls or not _has_assistant_calls)
         )
         guard_hint = "" if is_judge else _build_guard_hint((base_prompt + "\n[TOOL_RESULT]" if has_tool_result and "[TOOL_RESULT" not in (base_prompt or "") else base_prompt), cfg, last_user_text)
         dy_hint, dy_imgs, dy_rids = (("", [], []) if is_judge else _maybe_fetch_douyin_context(last_user_text))
