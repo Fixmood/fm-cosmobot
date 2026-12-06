@@ -1040,10 +1040,9 @@ _HEAVY_ANNOUNCE_TOOLS = {
     "ai_draw", "image_generate", "image_edit",
     "douyin_browse", "douyin_search", "douyin_inspect",
     "bili_hot", "bili_search", "bili_inspect",
-    "search_web", "fetch_url",
     "world_where", "world_go",
-    "qzone_publish", "qzone_read",
-    "chat_search", "sender_log", "sandbox", "run_bash",
+    "qzone_publish",
+    "sandbox", "run_bash",
 }
 
 _TOOL_EMOJI_MAP = {
@@ -1289,8 +1288,22 @@ def _send_qq_pre_ack(ctx_meta: dict, user_text: str, tool_name: str, tool_args: 
     kind = str(ctx_meta.get("chat_kind") or ctx_meta.get("kind") or "")
     if not chat_id:
         return ""
+    ack_key = f"{kind}:{chat_id}:{sender_id}"
+    now_pre = time.time()
+    with _PRE_ACK_LOCK:
+        for k in [k for k, v in _RECENT_PRE_ACK.items() if now_pre - v[0] > 120]:
+            _RECENT_PRE_ACK.pop(k, None)
+        prev = _RECENT_PRE_ACK.get(ack_key)
+        # Never send duplicate pre-ack for the same speaker in the same chat within 45s
+        if prev and (now_pre - float(prev[0])) < 45.0:
+            return ""
+        # Reserve slot immediately to block concurrent/multi-tool double pre-ack
+        _RECENT_PRE_ACK[ack_key] = (now_pre, "pending")
     ack_text = _generate_fast_pre_ack(user_text, tool_name, tool_args, is_hl, sender_name)
     if not ack_text:
+        with _PRE_ACK_LOCK:
+            if (_RECENT_PRE_ACK.get(ack_key) or (0.0, ""))[1] == "pending":
+                _RECENT_PRE_ACK.pop(ack_key, None)
         return ""
     try:
         host, port, token = _load_qq_ws_cfg()
@@ -1308,10 +1321,13 @@ def _send_qq_pre_ack(ctx_meta: dict, user_text: str, tool_name: str, tool_args: 
                 now = time.time()
                 for k in [k for k, v in _RECENT_PRE_ACK.items() if now - v[0] > 120]:
                     _RECENT_PRE_ACK.pop(k, None)
-                _RECENT_PRE_ACK[f"{kind}:{chat_id}:{sender_id}"] = (now, ack_text)
+                _RECENT_PRE_ACK[ack_key] = (now, ack_text)
             return ack_text
     except Exception:
         pass
+    with _PRE_ACK_LOCK:
+        if (_RECENT_PRE_ACK.get(ack_key) or (0.0, ""))[1] == "pending":
+            _RECENT_PRE_ACK.pop(ack_key, None)
     return ""
 
 
@@ -4683,7 +4699,18 @@ class Handler(BaseHTTPRequestHandler):
                     "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
                 })
             return
-        has_tool_result = ("[TOOL_RESULT" in (base_prompt or "")) or any(isinstance(m, dict) and str(m.get("role") or "").lower() == "tool" for m in (messages or []))
+        _last_u_idx = max(
+            (i for i, m in enumerate(messages or [])
+             if isinstance(m, dict)
+             and str(m.get("role") or "").lower() == "user"
+             and "[TOOL_RESULT" not in _extract_msg_text(m.get("content"))),
+            default=-1,
+        )
+        _tail_msgs = (messages or [])[_last_u_idx + 1:] if _last_u_idx >= 0 else []
+        has_tool_result = ("[TOOL_RESULT" in (base_prompt or "")[-3600:]) or any(
+            isinstance(m, dict) and str(m.get("role") or "").lower() == "tool"
+            for m in _tail_msgs
+        )
         guard_hint = "" if is_judge else _build_guard_hint((base_prompt + "\n[TOOL_RESULT]" if has_tool_result and "[TOOL_RESULT" not in (base_prompt or "") else base_prompt), cfg, last_user_text)
         dy_hint, dy_imgs, dy_rids = (("", [], []) if is_judge else _maybe_fetch_douyin_context(last_user_text))
         bili_hint, bili_imgs = (("", []) if (is_judge or dy_hint) else _maybe_fetch_bili_context(last_user_text))
@@ -4936,7 +4963,7 @@ class Handler(BaseHTTPRequestHandler):
             _world_ctx_holder["pre_ack_sent"] = bool(pre_ack_state.get("sent_text"))
             return None, cur_raw
 
-        is_first_turn = "[TOOL_RESULT" not in (base_prompt or "")[-1800:]
+        is_first_turn = not has_tool_result
         _world_ctx_holder: dict = {"meta": None}
         def _finalize_reply(raw_text: str, direct_tc: tuple[str, dict] | None = None) -> tuple[tuple[str, dict] | None, str]:
             tc = direct_tc if direct_tc is not None else (_extract_tool_call(raw_text) if effective_tools else None)
