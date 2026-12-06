@@ -1639,7 +1639,7 @@ def _exec_ai_draw(
         base = str(pcfg["base_url"]).rstrip("/")
         api_key = str(pcfg.get("api_key") or "")
         model = str(pcfg["model"])
-        timeout_s = min((34.0 if p_name == "Codex" else 42.0) if fast_fail else 190.0, float(pcfg.get("timeout") or 120))
+        timeout_s = min((95.0 if p_name == "Codex" else 55.0) if fast_fail else 190.0, float(pcfg.get("timeout") or 120))
         payload: dict[str, object] = {
             "model": model,
             "prompt": pr,
@@ -1757,7 +1757,7 @@ def _draw_world_selfie_cached(loc_desc: str, wiki_title: str = "", mode_str: str
             f"taking a spontaneous street selfie in {loc_desc or 'a lively city street'}, {mode_en}, {bg_hint}"
             f"natural daylight, smiling naturally at camera, genuine smartphone travel photo aesthetic, sharp face focus, no text, no watermark"
         )
-    _txt, img_url, _prov_used = _exec_ai_draw(prompt, provider="bcf_selfie", size="1024x1024", fast_fail=True, ref_images=refs)
+    _txt, img_url, _prov_used = _exec_ai_draw(prompt, provider="codex", size="1024x1024", fast_fail=True, ref_images=refs)
     if img_url:
         with _WORLD_SELFIE_LOCK:
             if len(_WORLD_SELFIE_CACHE) > 20:
@@ -4246,7 +4246,7 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(wmeta, dict) and wmeta.get("called"):
                 sth = wmeta.get("selfie_thread")
                 if sth is not None and sth.is_alive():
-                    sth.join(timeout=70.0)
+                    sth.join(timeout=105.0)
                 extra_imgs = []
                 selfie_u = str(wmeta.get("selfie_url") or "")
                 snap_u = f"http://172.20.0.1:18791/snapshot.png?t={wmeta['ts']}"
