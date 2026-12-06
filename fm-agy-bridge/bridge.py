@@ -1500,7 +1500,109 @@ def _load_image_providers_from_toml() -> dict[str, dict]:
     return providers
 
 
-def _exec_ai_draw(prompt: str, provider: str = "codex", size: str = "1024x1024", fast_fail: bool = False) -> tuple[str, str | None, str | None]:
+_PERSONA_REF_DIR = Path("/opt/fm-agy-bridge/assets/fm_persona_refs")
+_PERSONA_REF_NAMES = ("ref_1.jpg", "ref_4.jpg", "ref_3.jpg")
+
+
+def _load_persona_ref_images() -> list[tuple[str, bytes]]:
+    refs: list[tuple[str, bytes]] = []
+    try:
+        if not _PERSONA_REF_DIR.is_dir():
+            return refs
+        for fn in _PERSONA_REF_NAMES:
+            fp = _PERSONA_REF_DIR / fn
+            if fp.is_file():
+                refs.append((fn, fp.read_bytes()))
+        if not refs:
+            for fp in sorted(_PERSONA_REF_DIR.iterdir()):
+                if fp.is_file() and fp.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"):
+                    refs.append((fp.name, fp.read_bytes()))
+                    if len(refs) >= 3:
+                        break
+    except Exception:
+        pass
+    return refs
+
+
+def _pick_fm_outfit(loc_desc: str = "", mode_str: str = "walk") -> str:
+    """按季节时段与出行方式随机搭配 FM 的日常穿搭（只锁长相和发型，衣服每次自然变化）。"""
+    import random
+    month = time.gmtime(time.time() + 8 * 3600).tm_mon
+    is_cold = month in (11, 12, 1, 2, 3)
+    if any(k in (loc_desc or "") for k in ("哈尔滨", "长春", "沈阳", "北京", "张家口")):
+        pool = [
+            "a cozy off-white puffer jacket over a soft beige knit sweater and plaid scarf",
+            "a warm camel wool coat layered over a ribbed cream turtleneck and dark jeans",
+            "a fluffy oatmeal fleece zip jacket with a dark knit beanie and casual denim",
+        ]
+    elif is_cold:
+        pool = [
+            "a relaxed charcoal wool coat over a cream knit sweater and blue jeans",
+            "an oatmeal ribbed cardigan over a crisp white tee and casual dark trousers",
+            "a cropped vintage coffee-brown corduroy jacket over a soft gray hoodie",
+            "a dark navy duffle jacket with a light gray knit scarf and casual sneakers look",
+            "a soft cream sherpa fleece pullover with subtle silver necklace and loose denim",
+            "a sage-green casual trench jacket over a white long-sleeve knit top",
+        ]
+    else:
+        pool = [
+            "a breezy sky-blue cotton button-up shirt over a white camisole",
+            "a soft lavender cropped knit cardigan with light-wash denim jeans",
+            "a relaxed striped long-sleeve tee with a canvas crossbody bag",
+            "a crisp cream linen blouse and light khaki casual pants",
+        ]
+    if mode_str == "cycle":
+        pool.append("a sporty windbreaker jacket in muted olive green over a white tee")
+    elif mode_str == "drive":
+        pool.append("a soft caramel suede jacket over a clean white knit top")
+    return random.choice(pool)
+
+
+def _should_attach_fm_persona_refs(prompt: str) -> bool:
+    p = (prompt or "").strip()
+    low = p.lower()
+    if any(k in low for k in ("fm", "自己", "自拍", "你的照片", "你本人", "发一张你", "在干嘛", "长什么样")):
+        return True
+    return False
+
+
+def _build_edits_multipart_request(
+    base: str, api_key: str, model: str, prompt: str, size: str, refs: list[tuple[str, bytes]]
+) -> urllib.request.Request:
+    boundary = "----FMRefBoundary" + uuid.uuid4().hex[:12]
+    chunks: list[bytes] = []
+    for k, v in [("model", model), ("prompt", prompt), ("n", "1"), ("size", size)]:
+        chunks.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode("utf-8")
+        )
+    for idx, (fname, rbytes) in enumerate(refs, 1):
+        ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else "jpeg"
+        ctype = "image/png" if ext == "png" else ("image/webp" if ext == "webp" else "image/jpeg")
+        chunks.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{fname or f'ref_{idx}.jpg'}\"\r\nContent-Type: {ctype}\r\n\r\n".encode("utf-8")
+            + rbytes
+            + b"\r\n"
+        )
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return urllib.request.Request(
+        f"{base}/images/edits",
+        data=b"".join(chunks),
+        headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "User-Agent": "fm-agy-bridge/1.0",
+            **({"Authorization": f"Bearer {api_key}"} if api_key else {}),
+        },
+        method="POST",
+    )
+
+
+def _exec_ai_draw(
+    prompt: str,
+    provider: str = "codex",
+    size: str = "1024x1024",
+    fast_fail: bool = False,
+    ref_images: list[tuple[str, bytes]] | None = None,
+) -> tuple[str, str | None, str | None]:
     pr = (prompt or "").strip()
     if not pr:
         return "[AI_DRAW_ERR] 缺少画面描述 prompt", None, None
@@ -1537,7 +1639,7 @@ def _exec_ai_draw(prompt: str, provider: str = "codex", size: str = "1024x1024",
         base = str(pcfg["base_url"]).rstrip("/")
         api_key = str(pcfg.get("api_key") or "")
         model = str(pcfg["model"])
-        timeout_s = min((34.0 if p_name == "Codex" else 65.0) if fast_fail else 190.0, float(pcfg.get("timeout") or 120))
+        timeout_s = min((34.0 if p_name == "Codex" else 42.0) if fast_fail else 190.0, float(pcfg.get("timeout") or 120))
         payload: dict[str, object] = {
             "model": model,
             "prompt": pr,
@@ -1552,16 +1654,27 @@ def _exec_ai_draw(prompt: str, provider: str = "codex", size: str = "1024x1024",
             if is_local
             else urllib.request.build_opener(urllib.request.ProxyHandler({"http": "http://172.20.0.1:7890", "https": "http://172.20.0.1:7890"}))
         )
-        req = urllib.request.Request(
-            f"{base}/images/generations",
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "User-Agent": "fm-agy-bridge/1.0",
-                **({"Authorization": f"Bearer {api_key}"} if api_key else {}),
-            },
-            method="POST",
-        )
+        active_refs = ref_images if ref_images is not None else (_load_persona_ref_images() if _should_attach_fm_persona_refs(pr) else [])
+        effective_prompt = pr
+        if active_refs and ref_images is None and "reference" not in pr.lower():
+            effective_prompt = (
+                "Keep the exact facial identity, eyes, nose, lips, and long dark hair with wispy bangs of the young Chinese woman in the reference photos. "
+                "Do not lock to the clothing or indoor room in the reference photos; dress her appropriately in varied natural casual clothing for the requested scene. "
+                + pr
+            )
+        if active_refs:
+            req = _build_edits_multipart_request(base, api_key, model, effective_prompt, str(payload["size"]), active_refs)
+        else:
+            req = urllib.request.Request(
+                f"{base}/images/generations",
+                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "User-Agent": "fm-agy-bridge/1.0",
+                    **({"Authorization": f"Bearer {api_key}"} if api_key else {}),
+                },
+                method="POST",
+            )
         try:
             data = None
             for attempt in range(1 if fast_fail else (2 if p_name == "Codex" else 1)):
@@ -1620,7 +1733,7 @@ _WORLD_CODEX_SKIP_UNTIL = 0.0
 
 
 def _draw_world_selfie_cached(loc_desc: str, wiki_title: str = "", mode_str: str = "walk", lat: str = "", lon: str = "") -> str:
-    # Fast street travel selfie for world_where: Gemini Flash Image (~12s) -> BCF (~21s) -> WeiLai -> Codex fallback.
+    # Street travel selfie using FM persona reference photos with varied outfit per trip.
     key = f"{loc_desc[:40]}|{str(lat)[:6]}|{str(lon)[:7]}"
     now = time.time()
     with _WORLD_SELFIE_LOCK:
@@ -1629,12 +1742,22 @@ def _draw_world_selfie_cached(loc_desc: str, wiki_title: str = "", mode_str: str
             return cached[1]
     mode_en = {"walk": "strolling along the street", "cycle": "riding a bicycle", "drive": "out sightseeing by car"}.get(mode_str, "exploring the street")
     bg_hint = f"with {wiki_title} neighborhood atmosphere in the soft background, " if wiki_title else ""
-    prompt = (
-        f"Candid realistic lifestyle travel selfie of a lively young Chinese girl in her early 20s wearing a stylish dark baseball cap and casual autumn jacket, "
-        f"taking a spontaneous street selfie in {loc_desc or 'a lively city street'}, {mode_en}, {bg_hint}"
-        f"natural daylight, smiling naturally at camera, genuine smartphone travel photo aesthetic, sharp face focus, no text, no watermark"
-    )
-    _txt, img_url, _prov_used = _exec_ai_draw(prompt, provider="bcf_selfie", size="1024x1024", fast_fail=True)
+    refs = _load_persona_ref_images()
+    outfit = _pick_fm_outfit(loc_desc, mode_str)
+    if refs:
+        prompt = (
+            f"Keep the exact facial identity, eyes, nose, lips, and long dark hair with wispy bangs of the young Chinese woman in the reference photos. "
+            f"Do NOT keep the indoor tank top or room from the reference photos; dress her naturally in {outfit}. "
+            f"Candid realistic lifestyle smartphone street selfie of her in {loc_desc or 'a lively city street'}, {mode_en}, {bg_hint}"
+            f"natural daylight, warm natural smile at camera, genuine handheld phone photo aesthetic, sharp face focus, no text, no watermark"
+        )
+    else:
+        prompt = (
+            f"Candid realistic lifestyle travel selfie of a lively young Chinese girl in her early 20s wearing {outfit}, "
+            f"taking a spontaneous street selfie in {loc_desc or 'a lively city street'}, {mode_en}, {bg_hint}"
+            f"natural daylight, smiling naturally at camera, genuine smartphone travel photo aesthetic, sharp face focus, no text, no watermark"
+        )
+    _txt, img_url, _prov_used = _exec_ai_draw(prompt, provider="bcf_selfie", size="1024x1024", fast_fail=True, ref_images=refs)
     if img_url:
         with _WORLD_SELFIE_LOCK:
             if len(_WORLD_SELFIE_CACHE) > 20:
