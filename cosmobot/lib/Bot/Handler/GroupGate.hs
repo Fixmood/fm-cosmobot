@@ -49,10 +49,10 @@ gateCooldownSeconds :: Int
 gateCooldownSeconds = 40
 
 gateInterjectPercent :: Int
-gateInterjectPercent = 4
+gateInterjectPercent = 3
 
 gateMinChars :: Int
-gateMinChars = 4
+gateMinChars = 6
 
 -- | 接话时最多附带几张最近的图片。
 gateMaxImages :: Int
@@ -138,19 +138,23 @@ applyGroupGate = S.mapMaybeM consider
               roll :: Int
               roll = Text.foldl' (\acc char -> (acc * 31 + fromEnum char) `mod` 100) 7 seed
               probabilityOk = roll < gateInterjectPercent
-          -- 续聊候选才问模型；普通插话只走概率，省一次调用。
-          approved <- if continuation then judgeContinue message ordered else pure False
+          let ruleInterjectOk = hourlyOk && cooldownOk && consecutiveOk && probabilityOk
+          -- 续聊与通过概率门槛的随机插话都先问 Low 模型：看不懂或只是群友斗图接龙就直接闭嘴，宁缺毋滥。
+          approved <-
+            if continuation
+              then judgeContinue True message ordered
+              else if ruleInterjectOk
+                then judgeContinue False message ordered
+                else pure False
           let skipReason :: Maybe Text
               skipReason
-                -- 续聊时交给模型自己判断该不该接：话题已经结束、在跟别人说话、
-                -- 或者只是语气词，它都可以选择不接，而不是被规则硬顶着回。
                 | approved = Nothing
                 | continuation = Just "judge_no"
                 | not hourlyOk = Just "hourly_limit"
                 | not cooldownOk = Just "cooldown"
                 | not consecutiveOk = Just "consecutive"
                 | not probabilityOk = Just [i|roll=#{roll}|]
-                | otherwise = Nothing
+                | otherwise = Just "judge_interject_no"
           case skipReason of
             Nothing -> do
               -- 接话时把最近两分钟内别人发的图一起挂上：只把当前这条消息的图
@@ -185,23 +189,37 @@ startsWithFm text =
 --
 -- 规则只能看出"你在跟我说话"，看不出"话题已经完了"或者"这句其实是在回别人"。
 -- 所以续聊候选交给模型自己判：YES 才接，NO 就安静（并记日志，便于调参）。
-judgeContinue :: LLM.LLM :> es => IncomingMessage -> [ChatLog.ChatLogEntry] -> Eff es Bool
-judgeContinue message recent = do
-  let history = Text.unlines
-        [ (if entry.isBot then "FM: " else "对方: ") <> Text.take 60 (Text.unwords (Text.words entry.text))
-        | entry <- takeLast 8 recent
-        , not (Text.null (Text.strip entry.text))
-        ]
+formatHistoryLine :: ChatLog.ChatLogEntry -> Maybe Text
+formatHistoryLine entry =
+  let txt = Text.take 60 (Text.unwords (Text.words entry.text))
+      imgTag = if null entry.imageUrls then "" else "[发了图片] "
+      body = imgTag <> txt
+  in if Text.null (Text.strip body)
+       then Nothing
+       else Just ((if entry.isBot then "FM: " else "对方: ") <> body)
+
+judgeContinue :: LLM.LLM :> es => Bool -> IncomingMessage -> [ChatLog.ChatLogEntry] -> Eff es Bool
+judgeContinue isFollowup message recent = do
+  let history = Text.unlines (mapMaybe formatHistoryLine (takeLast 8 recent))
+      curText = (if null message.imageUrls then "" else "[发了图片] ") <> Text.take 80 (Text.unwords (Text.words message.text))
+      instruction =
+        if isFollowup
+          then
+            [ "你是群里的 FM。要不要接这一条续聊？只回答 YES 或 NO，不要解释。"
+            , "回答 NO 的情况：话题已经结束；这句明显是在跟别人说话；只是无意义的语气词或接龙；你刚说完不需要再补。"
+            ]
+          else
+            [ "你是群里的 FM，现在没人叫你。看看最近群聊，这条适合你顺口插一句大家一眼懂的大白话吗？只回答 YES 或 NO，不要解释。"
+            , "宁缺毋滥，以下情况一律回答 NO：群友正在斗图/发表情包接龙/极短玩梗；需要你猜图意或强行解释才接得上；群友只是自己开玩笑不需要你插嘴。"
+            ]
   answer <- LLM.ask (Text.unlines
-    [ "下面是群里的最近对话，最后一行是刚收到的一条消息。"
-    , ""
-    , history
-    , ""
-    , "刚收到：" <> Text.take 80 (Text.unwords (Text.words message.text))
-    , ""
-    , "你是群里的 FM。要不要接这一条？只回答 YES 或 NO，不要解释。"
-    , "回答 NO 的情况：话题已经结束；这句明显是在跟别人说话；只是无意义的语气词；你刚说完不需要再补。"
-    ])
+    ( [ "下面是群里的最近对话，最后一行是刚收到的一条消息。"
+      , ""
+      , history
+      , ""
+      , "刚收到：" <> curText
+      , ""
+      ] <> instruction ))
   let normalized = Text.toCaseFold (Text.strip answer)
   pure ("yes" `Text.isPrefixOf` normalized || "是" `Text.isPrefixOf` answer)
 

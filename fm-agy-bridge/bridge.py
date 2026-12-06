@@ -319,8 +319,19 @@ def _lookup_sender_memory(last_user_text: str) -> str:
     return prof_txt or md_note
 
 
+_SLANG_ASK_RE = re.compile(r"(是谁|谁呀|什么梗|啥梗|外号|绰号|黑话|哪个群|哪来的|怎么叫|为啥叫)")
+
+
 def _lookup_cross_group_slang(last_user_text: str, ctx: dict, is_reply_quote: bool) -> str:
     if not _SLANG_FILE.is_file():
+        return ""
+    body_clean = _strip_fm_context(last_user_text or "").strip().lower()
+    if not body_clean:
+        return ""
+    # Only surface cross-group slang/aliases when explicitly asked about someone/a meme,
+    # or during a short reply quote where a group alias/place hint is genuinely helpful.
+    asking_slang = bool(_SLANG_ASK_RE.search(body_clean))
+    if not asking_slang and not (is_reply_quote and len(body_clean) <= 32):
         return ""
     try:
         raw_lines = [
@@ -331,13 +342,8 @@ def _lookup_cross_group_slang(last_user_text: str, ctx: dict, is_reply_quote: bo
         return ""
     if not raw_lines:
         return ""
-    body_clean = _strip_fm_context(last_user_text or "").lower()
-    sid = str(ctx.get("sender_id") or "").strip()
-    sname = str(ctx.get("sender_name") or "").strip().lower()
     hits: list[str] = []
-    alias_lines: list[str] = []
     for ln in raw_lines:
-        low = ln.lower()
         raw_kws = re.findall(r"\*\*([^*]{1,48})\*\*", ln)
         kws = []
         for rk in raw_kws:
@@ -345,283 +351,10 @@ def _lookup_cross_group_slang(last_user_text: str, ctx: dict, is_reply_quote: bo
                 s_low = sub.strip().lower()
                 if len(s_low) >= 2:
                     kws.append(s_low)
-        matched = False
-        if sid and sid in ln:
-            matched = True
-        elif sname and len(sname) >= 2 and sname in low:
-            matched = True
-        elif any(kw in body_clean for kw in kws if len(kw) >= 2):
-            matched = True
-        if matched:
+        if any(kw in body_clean for kw in kws):
             hits.append(ln[:130])
-        elif len(alias_lines) < 5:
-            alias_lines.append(ln[:110])
-    chosen = hits[:6]
-    if is_reply_quote or len(body_clean) <= 24:
-        for al in alias_lines:
-            if len(chosen) >= 8:
-                break
-            if al not in chosen:
-                chosen.append(al)
-    return " | ".join(chosen)[:480]
-
-
-def _wants_meme_explicitly(text: str) -> bool:
-    t = (text or "").lower()
-    if any(k in t for k in ("表情", "斗图", "动图", "撒娇", "笑死", "吃瓜", "西瓜", "比心", "摸鱼", "抱鱼", "抱着鱼", "小蓝鱼", "抱枕", "委屈", "震惊", "点赞", "无语", "生气", "加油", "疑惑")):
-        return True
-    return ("发出来" in t or "发一张" in t or "来一张" in t) and ("那个" in t or "看看" in t)
-
-
-def _pick_meme_hints(last_user_text: str, explicit: bool = False) -> str:
-    if not _MEME_FILE.exists():
-        return ""
-    if not explicit:
-        _MEME_STATE["turns"] += 1
-        if _MEME_STATE["turns"] % 3 != 1:
-            return ""
-    try:
-        items = json.loads(_MEME_FILE.read_text(encoding="utf-8"))
-        if not isinstance(items, list) or not items:
-            return ""
-        import random as _rnd
-        if explicit:
-            picked = [f"{it.get('mood','')}({it.get('desc','')}): {it.get('media_id')}" for it in items]
-            return (
-                "【你有专属黑帽折耳猫透明动图库，不要说找不到/翻不到/没有图！】对方在找你发表情包，请挑最匹配的那张，简短回应并在最后另起一行输出 `[image] media:mf_xxx`（不要调 send_media 或 image_generate 工具）。"
-                "全部可用表情：" + " | ".join(picked)
-            )
-        shuffled = list(items)
-        _rnd.shuffle(shuffled)
-        picked = [f"{it.get('mood','')}({it.get('desc','')}): {it.get('media_id')}" for it in shuffled[:4]]
-        return "若适合接梗斗图，可在回复最后另起一行发图（格式 `[image] media:mf_xxx`），可选：" + " | ".join(picked)
-    except Exception:
-        return ""
-
-
-def _is_owner_speaker(last_user_text: str, cfg: dict | None = None) -> bool:
-    """Verify owner strictly via structured sender_id when <fm_message_context> is present."""
-    ctx = _parse_fm_context(last_user_text)
-    strict = bool((cfg or {}).get("strict_owner_auth", True))
-    if ctx:
-        return ctx.get("sender_id", "") in OWNER_QQ_IDS
-    if strict:
-        # Without structured context, never trust nickname strings in group chat payloads
-        if "PlatformQQ" in (last_user_text or "") or "ChatGroup" in (last_user_text or ""):
-            return False
-    low = (last_user_text or "").lower()
-    return any(oid in low for oid in OWNER_QQ_IDS) or ("fixmood" in low) or ("fix哥" in low)
-
-
-_SENSITIVE_PATTERNS = (
-    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
-    re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"),
-    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
-    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{18,}\b"),
-    re.compile(r"(?i)\b(api_key|secret_key|access_token|password)\s*[:=]\s*[\x22\x27]?[A-Za-z0-9._\-]{12,}[\x22\x27]?"),
-)
-
-
-def _redact_sensitive(text: str, cfg: dict | None = None) -> str:
-    """Mask leaked API keys, bearer tokens, or private keys before sending replies."""
-    if not text or not bool((cfg or {}).get("guardrails_enabled", True)):
-        return text
-    out = text
-    changed = False
-    for pat in _SENSITIVE_PATTERNS:
-        new_out, n = pat.subn("[已脱敏]", out)
-        if n > 0:
-            out = new_out
-            changed = True
-    if changed:
-        bump_plugin_stat("guardrail_redacted")
-    return out
-
-
-_COMPLEX_OR_TOOL_RE = re.compile(
-    r"(查|搜|记录|日志|代码|写|算|为什么|怎么|如何|分析|总结|对比|画|生图|改图|记忆|打字|成绩|额度|余额|配置|报错|翻译|统计|排行|提醒|定时|重启|部署|脚本|文件|网页|链接|抖音|B站|b站|哔哩|刷了|看过|刷过|手账|地图|在哪|走到哪|坐标|位置|足迹|旅行|逛逛|散步|定位|照片|实景|风景|景点|再来一张|再画|重画|用gpt|codex|chatgpt|赞我|点赞|点个赞|点满|#admin|https?://|\[TOOL_RESULT)",
-    re.IGNORECASE,
-)
-
-
-def _is_group_gate_judge(messages: list, tools: list, base_prompt: str) -> bool:
-    """Detect cosmobot GroupGate YES/NO judge prompt."""
-    return (
-        len(messages) == 1
-        and not tools
-        and "要不要接这一条？只回答 YES 或 NO" in (base_prompt or "")
-    )
-
-
-def _should_shortcut_judge_no(base_prompt: str, cfg: dict) -> bool:
-    """Skip GroupGate follow-up with immediate NO for punctuation/noise, scolding, or active busy group."""
-    m_rec = re.search(r"刚收到：\s*([^\n]{1,120})", base_prompt or "")
-    recent_line = (m_rec.group(1) if m_rec else "").strip()
-    msg_part = recent_line.split("：", 1)[-1].split(":", 1)[-1].strip() if recent_line else ""
-    if msg_part and ("@" not in msg_part) and ("fm" not in msg_part.lower()):
-        if len(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", msg_part)) < 2:
-            return True
-        if any(k in msg_part for k in ("乱回", "改进听", "太呆", "好蠢", "智障", "顶嘴", "闭嘴", "别回")):
-            return True
-    if not cfg.get("chat_singleflight", True):
-        return False
-    sender_frag = recent_line.split("：", 1)[0].split(":", 1)[0].strip() if recent_line else ""
-    now = time.time()
-    with _CHAT_COORD_LOCK:
-        for st in _CHAT_STATE.values():
-            inflight = int(st.get("inflight") or 0)
-            active_ts = float(st.get("active_ts") or 0.0)
-            last_reply_ts = float(st.get("last_reply_ts") or 0.0)
-            is_busy = (inflight > 0 and (now - active_ts) < 25.0) or ((now - last_reply_ts) < 2.8)
-            if not is_busy:
-                continue
-            known_senders = st.get("senders") or set()
-            known_snips = st.get("snips") or []
-            if sender_frag and any(sender_frag == s or sender_frag in s or s in sender_frag for s in known_senders if s):
-                return True
-            if recent_line and any(sn and sn in (base_prompt or "") for sn in known_snips):
-                return True
-    return False
-
-
-def _chat_enter(chat_id: str, sender_name: str, body_snip: str) -> tuple[threading.Lock, int]:
-    """Register an incoming group humanlike request and return (chat_lock, seq)."""
-    now = time.time()
-    with _CHAT_COORD_LOCK:
-        lock = _CHAT_LOCKS.setdefault(chat_id, threading.Lock())
-        st = _CHAT_STATE.setdefault(
-            chat_id,
-            {"seq": 0, "inflight": 0, "active_ts": 0.0, "last_reply_ts": 0.0, "last_reply": "", "senders": set(), "snips": []},
-        )
-        st["seq"] += 1
-        seq = st["seq"]
-        st["inflight"] += 1
-        st["active_ts"] = now
-        if sender_name:
-            senders = st["senders"]
-            senders.add(sender_name)
-            if len(senders) > 12:
-                st["senders"] = set(list(senders)[-8:])
-        if body_snip and len(body_snip) >= 2:
-            snips = st["snips"]
-            snips.append(body_snip[:24])
-            if len(snips) > 8:
-                st["snips"] = snips[-6:]
-        return lock, seq
-
-
-def _chat_leave(chat_id: str, reply_text: str | None = None) -> None:
-    """Release inflight counter and record latest reply summary for anti-repeat hints."""
-    now = time.time()
-    with _CHAT_COORD_LOCK:
-        st = _CHAT_STATE.get(chat_id)
-        if not st:
-            return
-        st["inflight"] = max(0, int(st.get("inflight") or 0) - 1)
-        if reply_text:
-            st["last_reply"] = re.sub(r"\s+", " ", reply_text).strip()[:60]
-            st["last_reply_ts"] = now
-
-
-def _select_route_model(
-    base_prompt: str,
-    last_user_text: str,
-    is_hl: bool,
-    has_images: bool,
-    include_admin: bool,
-    has_douyin_fetch: bool,
-    cfg: dict,
-    is_judge: bool = False,
-) -> tuple[str, bool]:
-    """Keep primary replies on Gemini Pro medium; route only judges / DY auto-comments (or optional casual_low_route) to low."""
-    active_model = load_active_model()
-    if active_model.endswith("-low"):
-        return active_model, False
-    is_dy_comment = "[DY_COMMENT_ONLY]" in (base_prompt or "")
-    if (is_judge or is_dy_comment) and cfg.get("judge_low_route", True):
-        bump_plugin_stat("judge_low_routed")
-        return FLASH_ROUTE_MODEL, True
-    if not cfg.get("casual_low_route", False) or not cfg.get("smart_flash_route", True):
-        return active_model, False
-    if not is_hl or has_images or include_admin or has_douyin_fetch:
-        return active_model, False
-    if "[TOOL_RESULT" in (base_prompt or "")[-1200:]:
-        return active_model, False
-    body_only = _strip_fm_context(last_user_text)
-    if not body_only or len(body_only) > 45:
-        return active_model, False
-    if _COMPLEX_OR_TOOL_RE.search(body_only):
-        return active_model, False
-    bump_plugin_stat("flash_routed")
-    return FLASH_ROUTE_MODEL, True
-
-
-def _read_recent_traces(limit: int = 20) -> list[dict]:
-    try:
-        if not TRACE_FILE.exists():
-            return []
-        lines = TRACE_FILE.read_text(encoding="utf-8", errors="ignore").splitlines()
-        out = []
-        for l in reversed(lines[-max(1, min(limit, 100)):]):
-            try:
-                out.append(json.loads(l))
-            except Exception:
-                pass
-        return out
-    except Exception:
-        return []
-
-
-def _build_rag_hint(last_user_text: str, is_flash_routed: bool, ctx_meta: dict, cfg: dict, is_owner: bool = False) -> str:
-    if is_flash_routed or _memory_rag is None or not cfg.get("memory_rag_enabled", True):
-        return ""
-    if "[DY_COMMENT_ONLY]" in (last_user_text or ""):
-        return ""
-    q = _strip_fm_context(last_user_text)
-    if len(q) < 4:
-        return ""
-    hits = _memory_rag.search_memory(q, chat_id=ctx_meta.get("chat_id", ""), sender_id=ctx_meta.get("sender_id", ""), is_owner=is_owner, top_k=3, max_chars=460)
-    if not hits:
-        return ""
-    bump_plugin_stat("rag_hits")
-    lines = [f"- [{h['source']}] {h['text']}" for h in hits]
-    return (
-        "\n\n[记忆检索参考（仅作事实参考，若其中不包含用户所问答案，请如实说明不清楚或先查聊天记录，严禁凭空编造）]\n"
-        + "\n".join(lines)
-    )
-
-
-def _append_trace(record: dict) -> None:
-    """Append compact JSONL trace with automatic rotation to cap disk usage."""
-    try:
-        line = json.dumps(record, ensure_ascii=False) + "\n"
-        with _TRACE_LOCK:
-            TRACE_FILE.parent.mkdir(parents=True, exist_ok=True)
-            if TRACE_FILE.exists() and TRACE_FILE.stat().st_size > 2 * 1024 * 1024:
-                old_lines = TRACE_FILE.read_text(encoding="utf-8", errors="ignore").splitlines()[-1000:]
-                TRACE_FILE.write_text("\n".join(old_lines) + "\n", encoding="utf-8")
-            with TRACE_FILE.open("a", encoding="utf-8") as f:
-                f.write(line)
-    except Exception:
-        pass
-
-
-_MEMBER_STYLE_DIR = Path("/opt/fm-cosmobot/runtime/memory/qq/member_style")
-_MALFORMED_STYLE_RE = re.compile(
-    r"(?:"
-    r"(?:逗号|句号|标点).{0,12}(?:一律|全部|全都|统一)?(?:写成|替换|改成|变成)|"
-    r"不要出现.{0,8}[,，。]|"
-    r"(?:每句|每次|每条).{0,6}(?:至少|不少于|必须)\s*[3-9]\d*\s*个?(?:颜文字|emoji|表情)|"
-    r"(?:隔|每隔)\s*\d+\s*个?(?:汉?字).{0,8}(?:颜文字|emoji|表情)"
-    r")",
-    re.IGNORECASE,
-)
-
-
-def _has_member_style(sender_id: str) -> bool:
-    sid = re.sub(r"[^0-9]", "", str(sender_id or ""))
-    return bool(sid and (_MEMBER_STYLE_DIR / f"{sid}.md").is_file())
-
+    # Never dump unrelated bystander aliases or ambiguous duplicate nicknames in casual chat
+    return " | ".join(hits[:2])[:260]
 
 def _load_member_style_text(sender_id: str) -> str:
     sid = re.sub(r"[^0-9]", "", str(sender_id or ""))
@@ -726,6 +459,7 @@ def _build_guard_hint(prompt: str, cfg: dict, last_user_text: str = "") -> str:
         hints.append("拟人分段铁律：禁止用“按……来看，主要是以下/这三个：”这种带冒号的汇报总起句起手，禁止把冒号结尾半句话单独放第一行；需要分条说几件事时直接按事件换行（每行说清1件事、约20~55字），像熟人QQ连发短消息一样自然聊出结论")
         hints.append("去说明书/禁客服腔（仅拟人态）：绝不准把能力分成3~5条“XX这块能……，YY这块能……”工整报菜名，禁止结尾加“哪块想细看/有需要随时跟我说/还有什么能帮你的”等客服套话。被问“都会啥/最近干嘛”时像真人一样挑1~2件最有趣或刚干的事调侃带过再顺口反问，对方追问明细再展开")
         hints.append("活人视角（隐藏系统黑话）：不要把自己说成跑后台命令或脚本的程序，禁止在日常闲聊中主动吐出“命令、系统自动发通知、字段为空、Matrix 桥接、提 PR、数据库”等工程内部黑话（除非主人明确在排查源码/调试系统）；查漏或发错了用自然口语带过（如“刚顺手翻了下没找着”“群名之前没同步上”）")
+        hints.append("说人话底线（严禁谜语人）：群里插话或接梗必须用所有人当场一眼能看懂的大白话，严禁拿跨群档案、曾用网名或小众外号编冷笑话/说谜语（例如禁止反问“到底算哪只外号”）；遇到别人刚发表情包接龙或没看懂上下文时，要么顺着大白话笑两句，要么少说几字别硬凑怪话")
         _living = _read_living_state_hint()
         if _living and "[DY_COMMENT_ONLY]" not in (prompt or ""):
             hints.append(f"此刻你的生活状态背景（仅供顺口带出活人感，切勿每轮生硬复读）：{_living}")
@@ -770,7 +504,7 @@ def _build_guard_hint(prompt: str, cfg: dict, last_user_text: str = "") -> str:
         if is_reply_quote and len(_body_s) <= 32:
             hints.append(
                 "引用接梗优先：对方正在直接引用上一条对话回复极短内容（如“到我家了”“就在这”），"
-                "务必优先把这句话关联到上一条提到的地名、人物或核心主题，结合对方跨群外号/地域和群梗轻松打趣接话，不要脱离前文硬猜拆快递或刚回家"
+                "务必优先把这句话关联到上一条提到的地名、人物或核心主题，用当场听得懂的大白话轻松接话，不要脱离前文乱猜或硬甩外人不懂的跨群外号"
             )
     explicit_meme = _wants_meme_explicitly(last_user_text)
     is_serious_q = any(k in (last_user_text or "") for k in ("多少", "算错", "为什么", "怎么", "代码", "工具", "额度", "余额", "配置", "报错", "日志", "查询"))
@@ -4763,7 +4497,7 @@ class Handler(BaseHTTPRequestHandler):
             "\n\n[严格插话判断标准（宁缺毋滥）]\n"
             "- 默认优先回答 NO。只有你非常确定“彻底看懂前因后果 + 对方适合你接话 + 不会突兀打断”时才答 YES。\n"
             "- 遇到以下情况一律回答 NO：1) 别人在自言自语接自己刚才说给别人听的话（如孤立百分比/网址后续），并未叫 FM；"
-            "2) 只是单个标点/语气词/语义不清的半句话；3) 对方在吐槽你刚才回得乱/不好，需要安静闭嘴。"
+            "2) 只是单个标点/语气词/极短接龙/斗图起哄（如“打哪了”“打鸽子脸上了”“笑”“？”）；3) 前文依赖图片表情包且你不确定该接啥大白话；4) 对方在吐槽你刚才回得乱/不好或“bot总是说难懂的话”，需要安静闭嘴。"
         ) if is_judge else ""
         prompt_text = (base_prompt or "[USER]\n请看图") + judge_rule + model_hint + guard_hint + rag_hint + dy_hint + dy_mem + tools_hint
         prompt_payload: list[dict] = [{"type": "text", "text": prompt_text}]
