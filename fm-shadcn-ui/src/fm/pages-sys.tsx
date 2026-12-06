@@ -65,6 +65,77 @@ export function QQPage() {
 
   const ageSec = typeof scr.age_seconds === 'number' ? Math.round(scr.age_seconds) : null
 
+  const [qzData, setQzData] = useState<any>({ config: {}, history: [], live_msgs: [] })
+  const [qzLoading, setQzLoading] = useState(false)
+  const [qzTab, setQzTab] = useState<'history' | 'live'>('history')
+  const [qzText, setQzText] = useState('')
+  const [qzScene, setQzScene] = useState('')
+  const [qzSelfie, setQzSelfie] = useState(true)
+  const [qzRight, setQzRight] = useState<number>(1)
+  const [qzBusy, setQzBusy] = useState(false)
+
+  const loadQzone = useCallback((live?: boolean) => {
+    setQzLoading(true)
+    fmGet('/api/v2/qzone/status' + (live ? '?live=1' : ''), 25000)
+      .then((d) => {
+        setQzData(d || {})
+        if (live) setQzTab('live')
+      })
+      .catch((e: any) => toast.error('加载空间状态失败：' + e.message))
+      .finally(() => setQzLoading(false))
+  }, [])
+
+  useEffect(() => { loadQzone(false) }, [loadQzone])
+
+  const saveQzCfg = async (patch: any) => {
+    try {
+      const r: any = await fmPost('/api/v2/qzone/config', patch, 15000)
+      setQzData((prev: any) => ({ ...prev, config: r.config || prev.config }))
+      toast.success('QQ 空间配置已保存')
+    } catch (e: any) { toast.error('保存失败：' + e.message) }
+  }
+
+  const runQzAuto = async (testPrivate?: boolean) => {
+    setQzBusy(true)
+    try {
+      const r: any = await fmPost('/api/v2/qzone/auto/run', testPrivate ? { ugc_right: 64 } : {}, 95000)
+      toast.success((testPrivate ? '测试说说已发(仅自己可见)：' : '已自主营业发一条说说：') + (r.tid || '成功'))
+      loadQzone(false)
+    } catch (e: any) { toast.error('自主营业执行失败：' + e.message) }
+    finally { setQzBusy(false) }
+  }
+
+  const publishQzManual = async () => {
+    if (!qzText.trim()) { toast.error('请输入说说正文'); return }
+    setQzBusy(true)
+    try {
+      const r: any = await fmPost('/api/v2/qzone/publish', {
+        content: qzText.trim(),
+        with_selfie: qzSelfie,
+        scene_prompt: qzScene.trim(),
+        ugc_right: qzRight,
+      }, 95000)
+      toast.success('说说已发布：' + (r.tid || ''))
+      setQzText('')
+      setQzScene('')
+      loadQzone(false)
+    } catch (e: any) { toast.error('发布失败：' + e.message) }
+    finally { setQzBusy(false) }
+  }
+
+  const deleteQzPost = async (tid: string) => {
+    if (!(await confirmAsk('删除这条 QQ 空间说说？', `将调用协议端删除说说 tid=${tid}。`, true))) return
+    try {
+      await fmPost('/api/v2/qzone/delete', { tid }, 20000)
+      toast.success('已删除说说 ' + tid)
+      loadQzone(qzTab === 'live')
+    } catch (e: any) { toast.error('删除失败：' + e.message) }
+  }
+
+  const qCfg = qzData.config || {}
+  const qHist: any[] = Array.isArray(qzData.history) ? qzData.history : []
+  const qLive: any[] = Array.isArray(qzData.live_msgs) ? qzData.live_msgs : []
+
   return (
     <div className='space-y-6'>
       <PageHeader title='QQ 连接' desc='OneBot v11 通道、Bot 连通性与 Snowluma 桌面实时状态'
@@ -133,6 +204,159 @@ export function QQPage() {
         <CardContent>
           <img src={`/api/v2/qq/screen?t=${ts}`} alt='QQ Screen' onClick={() => setZoom(true)}
             className='max-h-[520px] w-full cursor-zoom-in rounded-lg border bg-black object-contain' />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className='flex flex-row flex-wrap items-center justify-between gap-3'>
+          <div>
+            <CardTitle className='text-base'>QQ 空间与自主营业</CardTitle>
+            <CardDescription>
+              固定 FM 人物底图 + Codex(GPT) 动态换装自拍发说说 · 今日已发 {qCfg.today_count ?? 0}/{qCfg.daily_limit ?? 2} 条
+              {qCfg.last_error ? ` · 最近错误：${qCfg.last_error}` : ''}
+            </CardDescription>
+          </div>
+          <div className='flex flex-wrap items-center gap-2'>
+            <Button variant={qCfg.auto_enabled ? 'default' : 'outline'} size='sm'
+              onClick={() => saveQzCfg({ auto_enabled: !qCfg.auto_enabled })}>
+              {qCfg.auto_enabled ? '自主营业：已开启' : '自主营业：已暂停'}
+            </Button>
+            <Button variant='outline' size='sm' disabled={qzBusy} onClick={() => runQzAuto(false)}>
+              <Sparkles className='mr-1.5 size-3.5' />{qzBusy ? '生成/发布中…' : '立即自主营业一条'}
+            </Button>
+            <Button variant='outline' size='sm' disabled={qzLoading} onClick={() => loadQzone(true)}>
+              <RefreshCw className='mr-1.5 size-3.5' />拉取空间线上动态
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent className='space-y-4'>
+          <div className='grid gap-3 rounded-lg border bg-muted/30 p-3 sm:grid-cols-2 lg:grid-cols-4'>
+            <div className='space-y-1'>
+              <div className='text-xs text-muted-foreground'>每日上限</div>
+              <select className='h-8 w-full rounded-md border bg-background px-2 text-xs'
+                value={qCfg.daily_limit ?? 2}
+                onChange={(e) => saveQzCfg({ daily_limit: Number(e.target.value) })}>
+                {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n} 条/天</option>)}
+              </select>
+            </div>
+            <div className='space-y-1'>
+              <div className='text-xs text-muted-foreground'>营业最小间隔</div>
+              <select className='h-8 w-full rounded-md border bg-background px-2 text-xs'
+                value={qCfg.cooldown_sec ?? 14400}
+                onChange={(e) => saveQzCfg({ cooldown_sec: Number(e.target.value) })}>
+                <option value={3600}>1 小时</option>
+                <option value={7200}>2 小时</option>
+                <option value={14400}>4 小时（推荐）</option>
+                <option value={21600}>6 小时</option>
+              </select>
+            </div>
+            <div className='space-y-1'>
+              <div className='text-xs text-muted-foreground'>默认可见权限</div>
+              <select className='h-8 w-full rounded-md border bg-background px-2 text-xs'
+                value={qCfg.ugc_right ?? 1}
+                onChange={(e) => saveQzCfg({ ugc_right: Number(e.target.value) })}>
+                <option value={1}>所有人可见</option>
+                <option value={4}>仅好友可见</option>
+                <option value={64}>仅自己可见</option>
+              </select>
+            </div>
+            <div className='space-y-1'>
+              <div className='text-xs text-muted-foreground'>自主营业带图自拍</div>
+              <Button variant={qCfg.with_selfie !== false ? 'secondary' : 'outline'} size='sm' className='h-8 w-full text-xs'
+                onClick={() => saveQzCfg({ with_selfie: qCfg.with_selfie === false })}>
+                {qCfg.with_selfie !== false ? '默认 Codex 参考底图换装配图' : '仅发纯文字说说'}
+              </Button>
+            </div>
+          </div>
+
+          <div className='space-y-2 rounded-lg border p-3'>
+            <div className='text-xs font-medium text-muted-foreground'>手写发布说说（支持仅自己可见测试或随手配一张 FM 人物照）</div>
+            <Textarea rows={2} placeholder='想让 FM 发一条什么说说？例如：刚到古城巷口买了杯冰美式，风还挺凉快。'
+              value={qzText} onChange={(e) => setQzText(e.target.value)} />
+            <div className='flex flex-wrap items-center gap-2'>
+              <Input className='h-8 min-w-[220px] flex-1 text-xs'
+                placeholder='可选自拍场景（留空则自动按 FM 当前位置生成，如：in a sunny cafe wearing beige sweater）'
+                value={qzScene} onChange={(e) => setQzScene(e.target.value)} />
+              <Button variant={qzSelfie ? 'secondary' : 'outline'} size='sm' onClick={() => setQzSelfie((v) => !v)}>
+                {qzSelfie ? '带 FM 自拍图' : '纯文字'}
+              </Button>
+              <select className='h-8 rounded-md border bg-background px-2 text-xs'
+                value={qzRight} onChange={(e) => setQzRight(Number(e.target.value))}>
+                <option value={1}>公开</option>
+                <option value={4}>好友可见</option>
+                <option value={64}>仅自己可见</option>
+              </select>
+              <Button size='sm' disabled={qzBusy} onClick={publishQzManual}>
+                <Send className='mr-1.5 size-3.5' />{qzBusy ? '处理中…' : '立即发说说'}
+              </Button>
+            </div>
+          </div>
+
+          <div className='flex items-center gap-2 border-b pb-2'>
+            <Button size='sm' variant={qzTab === 'history' ? 'default' : 'ghost'} onClick={() => setQzTab('history')}>
+              本地发布手账 ({qHist.length})
+            </Button>
+            <Button size='sm' variant={qzTab === 'live' ? 'default' : 'ghost'} onClick={() => { setQzTab('live'); if (!qLive.length) loadQzone(true) }}>
+              空间线上说说 ({qLive.length})
+            </Button>
+            {qzData.live_error ? <span className='text-xs text-destructive'>{qzData.live_error}</span> : null}
+          </div>
+
+          {qzTab === 'history' ? (
+            qHist.length === 0 ? <Empty>还没有本地发布记录（用上方工具或找 FM 聊天发一条就会记在这里）</Empty> : (
+              <div className='grid gap-3 md:grid-cols-2'>
+                {qHist.map((item) => (
+                  <div key={item.tid} className='flex gap-3 rounded-lg border p-3'>
+                    {item.image_file ? (
+                      <img src={`/api/v2/qzone/img?file=${encodeURIComponent(item.image_file)}`} alt=''
+                        className='size-20 shrink-0 rounded-md border object-cover' />
+                    ) : null}
+                    <div className='min-w-0 flex-1 space-y-1'>
+                      <div className='flex items-center justify-between gap-2'>
+                        <div className='flex flex-wrap items-center gap-1.5'>
+                          <Badge variant='outline' className='text-[10px]'>{item.source === 'auto' ? '自主营业' : (item.source === 'admin' ? '后台发布' : '对话指令')}</Badge>
+                          <Badge variant='secondary' className='text-[10px]'>{item.ugc_right === 64 ? '仅自己' : (item.ugc_right === 4 ? '好友可见' : '公开')}</Badge>
+                          {item.location ? <span className='text-[11px] text-muted-foreground'>{item.location}</span> : null}
+                        </div>
+                        <Button size='icon' variant='ghost' className='size-6 text-muted-foreground hover:text-destructive'
+                          onClick={() => deleteQzPost(item.tid)}>
+                          <Trash2 className='size-3.5' />
+                        </Button>
+                      </div>
+                      <p className='text-sm leading-snug'>{item.content}</p>
+                      <p className='font-mono text-[11px] text-muted-foreground'>{item.time_str} · tid {item.tid}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )
+          ) : (
+            qLive.length === 0 ? <Empty>点右上角「拉取空间线上动态」读取 FM 真实 QQ 空间说说</Empty> : (
+              <div className='grid gap-3 md:grid-cols-2'>
+                {qLive.map((m) => (
+                  <div key={m.tid} className='flex gap-3 rounded-lg border p-3'>
+                    {Array.isArray(m.images) && m.images[0] ? (
+                      <img src={m.images[0]} alt='' className='size-20 shrink-0 rounded-md border object-cover' />
+                    ) : null}
+                    <div className='min-w-0 flex-1 space-y-1'>
+                      <div className='flex items-center justify-between gap-2'>
+                        <div className='flex items-center gap-1.5'>
+                          {m.is_private ? <Badge variant='secondary' className='text-[10px]'>仅自己</Badge> : <Badge variant='outline' className='text-[10px]'>可见</Badge>}
+                          <span className='text-[11px] text-muted-foreground'>评论 {m.comment_num ?? 0}</span>
+                        </div>
+                        <Button size='icon' variant='ghost' className='size-6 text-muted-foreground hover:text-destructive'
+                          onClick={() => deleteQzPost(m.tid)}>
+                          <Trash2 className='size-3.5' />
+                        </Button>
+                      </div>
+                      <p className='text-sm leading-snug'>{m.content}</p>
+                      <p className='font-mono text-[11px] text-muted-foreground'>{m.time ? fmtTime(m.time) : ''} · tid {m.tid}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )
+          )}
         </CardContent>
       </Card>
 

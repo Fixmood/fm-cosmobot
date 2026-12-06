@@ -3707,6 +3707,56 @@ class Api(BaseHTTPRequestHandler):
                             data["uin"] = str(info.get("user_id") or "")
                 except Exception:
                     pass
+            elif route == "qzone/status":
+                live = arg("live") in ("1", "true")
+                u = "http://172.20.0.1:18788/qzone/status" + ("?live=1" if live else "")
+                try:
+                    data = json.loads(urlopen(Request(u, method="GET"), timeout=25.0).read().decode("utf-8"))
+                except Exception as exc:
+                    raise v2.ApiError(f"读取 QQ 空间状态失败：{exc}", 502)
+            elif route == "qzone/img":
+                fname = re.sub(r"[^A-Za-z0-9_.-]", "", arg("file"))
+                if not fname:
+                    raise v2.ApiError("缺少图片文件名", 400)
+                u = f"http://172.20.0.1:18788/qzone/img/{fname}"
+                try:
+                    raw_img = urlopen(Request(u, method="GET"), timeout=10.0).read()
+                except Exception as exc:
+                    raise v2.ApiError("空间图片不存在", 404)
+                ctype = "image/jpeg" if fname.lower().endswith((".jpg", ".jpeg")) else ("image/webp" if fname.lower().endswith(".webp") else "image/png")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.send_header("Content-Length", str(len(raw_img)))
+                self.end_headers()
+                self.wfile.write(raw_img)
+                return
+            elif route in ("qzone/config", "qzone/publish", "qzone/auto/run", "qzone/delete"):
+                if self.command != "POST":
+                    method_not_allowed("POST")
+                    return
+                if not self.require_admin():
+                    return
+                payload = self.read_json() or {}
+                tmo = 95.0 if route in ("qzone/publish", "qzone/auto/run") else 25.0
+                req = Request(
+                    f"http://172.20.0.1:18788/{route}",
+                    data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                try:
+                    data = json.loads(urlopen(req, timeout=tmo).read().decode("utf-8"))
+                except HTTPError as exc:
+                    err_body = exc.read().decode("utf-8", errors="ignore")
+                    try:
+                        err_j = json.loads(err_body)
+                        raise v2.ApiError(str(err_j.get("error") or err_body), exc.code)
+                    except v2.ApiError:
+                        raise
+                    except Exception:
+                        raise v2.ApiError(err_body or str(exc), exc.code)
+                record_audit("update", route, str((payload or {}).get("tid") or (payload or {}).get("content") or "config")[:60], actor)
             elif route == "proxy/status":
                 req = Request("http://172.20.0.1:18788/proxy/status", method="GET")
                 data = json.loads(urlopen(req, timeout=8.0).read().decode("utf-8"))
