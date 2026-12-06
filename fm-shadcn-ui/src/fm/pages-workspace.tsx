@@ -17,7 +17,7 @@ import { fmGet, fmPost, fmtMs, fmtNum, fmtTime, imgSrc } from '@/lib/fm-api'
 import { confirmAsk, Empty, go, PageHeader, PageSkeleton, QQAvatar } from './app'
 
 function msgSender(m: any) {
-  if (m && (m.is_bot || String(m.sender_id || '') === (import.meta.env.VITE_FM_BOT_QQ || '1000000000'))) return 'FM'
+  if (m && (m.is_bot || String(m.sender_id || '') === '3471095459')) return 'FM'
   return m?.sender_username || m?.sender_name || m?.sender_id || '未知'
 }
 function msgText(m: any) {
@@ -35,7 +35,7 @@ function MessageSheet({ msg, groupMap, onClose }: { msg: any; groupMap: Record<s
       <SheetContent className='w-full sm:max-w-lg'>
         <SheetHeader>
           <SheetTitle className='flex items-center gap-2'>
-            <QQAvatar id={msg?.is_bot ? (import.meta.env.VITE_FM_BOT_QQ || '1000000000') : msg?.sender_id} name={msgSender(msg)} />
+            <QQAvatar id={msg?.is_bot ? '3471095459' : msg?.sender_id} name={msgSender(msg)} />
             <span>{msgSender(msg)}</span>
           </SheetTitle>
           <SheetDescription>{(cid && groupMap[cid]) || (cid ? `会话 ${cid}` : '私聊')} · {fmtTime(msg?.recorded_at || msg?.created_at)}</SheetDescription>
@@ -276,7 +276,7 @@ export function OverviewPage() {
           <CardContent className='divide-y'>
             {msgList.length ? msgList.slice(0, 6).map((m: any) => (
               <div key={m.id} onClick={() => setActiveMsg(m)} className='flex cursor-pointer items-center gap-3 py-2.5 transition-colors hover:bg-muted/40 rounded-md px-2'>
-                <QQAvatar id={m.is_bot ? (import.meta.env.VITE_FM_BOT_QQ || '1000000000') : m.sender_id} name={msgSender(m)} />
+                <QQAvatar id={m.is_bot ? '3471095459' : m.sender_id} name={msgSender(m)} />
                 <div className='min-w-0 flex-1'>
                   <div className='flex items-center gap-2'>
                     <span className='truncate text-sm font-medium'>{msgSender(m)}</span>
@@ -411,7 +411,7 @@ export function ChatPage() {
       const now = Date.now()
       setLocalSent((prev) => ({
         ...prev,
-        [activeId]: [...(prev[activeId] || []), { id: 'local-' + now, recorded_at: new Date(now).toISOString(), chat_id: activeId, sender_id: (import.meta.env.VITE_FM_BOT_QQ || '1000000000'), sender_username: 'FM', is_bot: 1, body_text: text, images: [] }],
+        [activeId]: [...(prev[activeId] || []), { id: 'local-' + now, recorded_at: new Date(now).toISOString(), chat_id: activeId, sender_id: '3471095459', sender_username: 'FM', is_bot: 1, body_text: text, images: [] }],
       }))
       requestAnimationFrame(() => { if (streamRef.current) streamRef.current.scrollTop = streamRef.current.scrollHeight })
     } catch (e: any) { toast.error('发送失败：' + e.message) }
@@ -490,13 +490,13 @@ export function ChatPage() {
 
         <div ref={streamRef} className='fm-chat-bg flex-1 space-y-3.5 overflow-y-auto p-4 md:p-5'>
           {mergedRows.map((m, idx) => {
-            const mine = !!m.is_bot || String(m.sender_id || '') === (import.meta.env.VITE_FM_BOT_QQ || '1000000000')
+            const mine = !!m.is_bot || String(m.sender_id || '') === '3471095459'
             const imgs = (m.images || []).map(imgSrc).filter(Boolean)
             const txt = String(m.body_text || m.content || m.text || '').trim()
             const imgOnly = !txt && imgs.length > 0
             return (
               <div key={m.id || idx} className={cn('flex items-start gap-2.5', mine && 'flex-row-reverse')}>
-                <QQAvatar id={mine ? (import.meta.env.VITE_FM_BOT_QQ || '1000000000') : m.sender_id} name={msgSender(m)} className='size-9 ring-1 ring-border/70' />
+                <QQAvatar id={mine ? '3471095459' : m.sender_id} name={msgSender(m)} className='size-9 ring-1 ring-border/70' />
                 <div className={cn('flex max-w-[75%] flex-col gap-1', mine && 'items-end')}>
                   <div className='flex items-center gap-1.5 text-[11px] text-muted-foreground'>
                     <span className='font-medium text-foreground/80'>{msgSender(m)}</span>
@@ -576,7 +576,7 @@ export function HistoryPage() {
         <CardContent className='divide-y pt-2'>
           {(res.rows || []).map((m: any) => (
             <div key={m.id} onClick={() => setActiveMsg(m)} className='flex cursor-pointer items-center gap-3 py-3 hover:bg-muted/40 rounded-md px-2'>
-              <QQAvatar id={m.is_bot ? (import.meta.env.VITE_FM_BOT_QQ || '1000000000') : m.sender_id} name={msgSender(m)} />
+              <QQAvatar id={m.is_bot ? '3471095459' : m.sender_id} name={msgSender(m)} />
               <div className='min-w-0 flex-1'>
                 <div className='flex items-center gap-2'>
                   <span className='text-sm font-medium'>{msgSender(m)}</span>
@@ -601,72 +601,302 @@ export function HistoryPage() {
 }
 
 /* ── 4. 群日报 ── */
+function DeltaBadge({ pct }: { pct: number | null | undefined }) {
+  if (pct === null || pct === undefined || Number.isNaN(Number(pct))) return null
+  const val = Number(pct)
+  const up = val >= 0
+  return (
+    <span className={cn(
+      'inline-flex items-center rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold',
+      up ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-rose-500/10 text-rose-600 dark:text-rose-400',
+    )}>
+      {up ? '+' : ''}{val.toFixed(1)}% {up ? '↑' : '↓'}
+    </span>
+  )
+}
+
+function buildDailyShareText(d: any, targetGroupName: string): string {
+  const m = d?.messages || {}
+  const t = d?.typing || {}
+  const c = d?.contest || {}
+  const r = d?.recalls || {}
+  const fm = d?.fm_work || {}
+  const dig = d?.digest || (d?.digests && d.digests[0]) || null
+  const lines: string[] = []
+  lines.push(`📊 【${targetGroupName || d?.group_name || '群聊'} · ${d?.date || ''} 日报】`)
+  lines.push(`💬 今日真人发言 ${m.total || 0} 条（${m.active_users || 0} 人活跃），FM 答疑 ${fm.replies || 0} 次，手滑撤回 ${r.total || 0} 条`)
+  if (dig?.summary) {
+    lines.push('')
+    lines.push(`✨ 今日看点：${dig.summary}`)
+  }
+  if (dig?.topics?.length) {
+    lines.push(`🏷 热门议题：${dig.topics.slice(0, 4).join(' ｜ ')}`)
+  }
+  if (t.top?.length) {
+    const top3 = t.top.slice(0, 3).map((x: any, idx: number) => `${idx + 1}.${x.user_name}(${Number(x.best_speed || 0).toFixed(1)}${x.is_pb ? ' PB!' : ''})`).join('  ')
+    lines.push(`⌨️ 今日速打 Top3：${top3}`)
+  }
+  if (c.scores > 0 && c.items?.length) {
+    lines.push(`🏆 赛文热战：${c.items.slice(0, 2).map((x: any) => `${x.name}(${x.users}人·最高${Number(x.best_speed || 0).toFixed(1)})`).join('，')}`)
+  }
+  if (m.top_senders?.length) {
+    const talks = m.top_senders.slice(0, 3).map((x: any) => `${x.sender_name}(${x.messages}条)`).join('、')
+    lines.push(`🔥 活跃水友：${talks}`)
+  }
+  if (r.top_senders?.[0]) {
+    lines.push(`🙈 今日手滑王：${r.top_senders[0].sender_name}（撤回 ${r.top_senders[0].count} 次）`)
+  }
+  return lines.join('\n')
+}
+
 export function ReportPage() {
   const [groups, setGroups] = useState<any[]>([])
   const [gid, setGid] = useState('')
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [date, setDate] = useState(() => new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10))
+  const [excludeBots, setExcludeBots] = useState(true)
   const [d, setD] = useState<any>(null)
   const [err, setErr] = useState('')
+  const [digestBusy, setDigestBusy] = useState(false)
+  const [memberDetail, setMemberDetail] = useState<any>(null)
+  const [memberLoading, setMemberLoading] = useState(false)
+  const [memberTitle, setMemberTitle] = useState('')
+  const [sendOpen, setSendOpen] = useState(false)
+  const [sendGid, setSendGid] = useState('')
+  const [sendText, setSendText] = useState('')
+  const [sendBusy, setSendBusy] = useState(false)
 
   useEffect(() => { fmGet('/api/v2/groups').then((r) => setGroups(r.items || r.groups || [])).catch(() => {}) }, [])
 
   const load = useCallback(async () => {
     setErr(''); setD(null)
     try {
-      const qs = new URLSearchParams({ path: '/reports/daily', date })
+      const qs = new URLSearchParams({ path: '/reports/daily', date, exclude_bots: excludeBots ? '1' : '0' })
       if (gid) qs.set('group_id', gid)
-      const raw: any = await fmGet('/api/v2/domain?' + qs.toString())
+      const raw: any = await fmGet('/api/v2/domain?' + qs.toString(), 20000)
       setD(raw?.data && typeof raw.data === 'object' ? raw.data : raw)
     } catch (e: any) { setErr(e.message) }
-  }, [date, gid])
+  }, [date, gid, excludeBots])
   useEffect(() => { load() }, [load])
+
+  const onGenerateDigest = async (force = false) => {
+    setDigestBusy(true)
+    try {
+      const res: any = await fmPost('/api/v2/reports/digest', { date, group_id: gid || undefined, force }, 35000)
+      if (!res?.ok) throw new Error(res?.error || '生成失败')
+      toast.success(`已提炼 ${res.count || 0} 个群的今日核心话题`)
+      await load()
+    } catch (e: any) { toast.error('话题提炼失败：' + e.message) }
+    finally { setDigestBusy(false) }
+  }
+
+  const openMember = async (senderId: string, senderName: string) => {
+    if (!senderId) return
+    setMemberTitle(senderName || senderId)
+    setMemberDetail(null)
+    setMemberLoading(true)
+    try {
+      const qs = new URLSearchParams({ path: '/reports/daily/member', date, sender_id: senderId })
+      if (gid) qs.set('group_id', gid)
+      const raw: any = await fmGet('/api/v2/domain?' + qs.toString(), 15000)
+      setMemberDetail(raw?.data && typeof raw.data === 'object' ? raw.data : raw)
+    } catch (e: any) {
+      toast.error('加载成员明细失败：' + e.message)
+      setMemberTitle('')
+    } finally { setMemberLoading(false) }
+  }
+
+  const openSendSheet = () => {
+    const defGid = gid || (d?.messages?.by_group?.[0]?.group_id ? String(d.messages.by_group[0].group_id) : (groups[0]?.group_id ? String(groups[0].group_id) : ''))
+    const gname = groups.find((x) => String(x.group_id) === defGid)?.name || d?.group_name || defGid
+    setSendGid(defGid)
+    setSendText(buildDailyShareText(d, gname))
+    setSendOpen(true)
+  }
+
+  const onSendToGroup = async () => {
+    if (!sendGid || !sendText.trim()) return toast.error('请选择目标群并填写简报内容')
+    setSendBusy(true)
+    try {
+      await fmPost('/api/v2/actions/run', { name: 'send_message', chat_id: sendGid, kind: 'group', text: sendText.trim() })
+      toast.success('已推送今日群日报到 QQ 群')
+      setSendOpen(false)
+    } catch (e: any) { toast.error('发送失败：' + e.message) }
+    finally { setSendBusy(false) }
+  }
 
   const m = d?.messages || {}
   const t = d?.typing || {}
+  const comp = d?.comparison || {}
+  const contest = d?.contest || {}
+  const aiContest = d?.ai_contest || {}
+  const recalls = d?.recalls || {}
+  const fmWork = d?.fm_work || {}
+  const digests: any[] = d?.digests || (d?.digest ? [d.digest] : [])
   const hours = (m.by_hour || []).map((v: number, h: number) => ({ hour: `${String(h).padStart(2, '0')}:00`, count: v }))
   const topTyping = t.top || []
+  const botFiltered = Number(m.bot_filtered_messages || 0)
 
   return (
     <div className='space-y-6'>
       <PageHeader
         title='群日报'
-        desc='当日 24 小时活跃分布、水群榜、各群排行与跟打成绩汇总'
+        desc='AI 今日话题看点、真人互动排行、赛文与破纪录追踪、FM 出工与撤回现场'
         actions={
-          <>
+          <div className='flex flex-wrap items-center gap-2'>
             <select value={gid} onChange={(e) => setGid(e.target.value)} className='h-9 rounded-md border bg-background px-3 text-sm'>
               <option value=''>全部群</option>
               {groups.map((g) => <option key={g.group_id} value={g.group_id}>{g.name || g.group_id}</option>)}
             </select>
             <Input type='date' value={date} onChange={(e) => setDate(e.target.value)} className='h-9 w-40' />
-            <Button size='sm' onClick={load}>查看</Button>
-          </>
+            <Button
+              size='sm'
+              variant={excludeBots ? 'secondary' : 'outline'}
+              className='h-9 text-xs'
+              onClick={() => setExcludeBots((v) => !v)}
+              title='默认过滤晴分身、人机QQ、FM等机器人播报消息'
+            >
+              <ShieldCheck className='mr-1.5 size-3.5 text-emerald-600' />
+              {excludeBots ? `已滤机器人${botFiltered > 0 ? ` (${botFiltered})` : ''}` : '包含机器人'}
+            </Button>
+            <Button size='sm' variant='outline' className='h-9' onClick={load}>
+              <RefreshCw className='mr-1.5 size-3.5' />刷新
+            </Button>
+            {d && (
+              <Button size='sm' className='h-9' onClick={openSendSheet}>
+                <Send className='mr-1.5 size-3.5' />生成简报发群
+              </Button>
+            )}
+          </div>
         }
       />
 
       {err ? <Card><CardContent><Empty>暂无 {date} 日报（{err}）</Empty></CardContent></Card> : !d ? <PageSkeleton variant='overview' /> : (
         <>
           <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
-            {[
-              { k: '当日消息总数', v: fmtNum(m.total || 0), s: `${d.group_name || '全部群'} · ${d.date || date}` },
-              { k: '活跃发言人数', v: fmtNum(m.active_users || 0), s: '当日参与互动成员' },
-              { k: '当日跟打记录', v: fmtNum(t.records || 0), s: `参与人数 ${fmtNum(t.users || 0)} 人` },
-              { k: '当日最高均速', v: topTyping[0] ? Number(topTyping[0].avg_speed || 0).toFixed(1) : '—', s: topTyping[0]?.user_name || '暂无成绩' },
-            ].map((it) => (
-              <Card key={it.k}><CardHeader className='pb-2'><CardTitle className='text-sm font-medium text-muted-foreground'>{it.k}</CardTitle></CardHeader>
-                <CardContent><div className='text-2xl font-bold tabular-nums'>{it.v}</div><p className='mt-1 text-xs text-muted-foreground'>{it.s}</p></CardContent></Card>
-            ))}
+            <Card>
+              <CardHeader className='flex flex-row items-center justify-between pb-2'>
+                <CardTitle className='text-sm font-medium text-muted-foreground'>{excludeBots ? '当日真人消息' : '当日消息总数'}</CardTitle>
+                <DeltaBadge pct={comp.messages_delta_pct} />
+              </CardHeader>
+              <CardContent>
+                <div className='text-2xl font-bold tabular-nums'>{fmtNum(m.total || 0)}</div>
+                <p className='mt-1 text-xs text-muted-foreground'>
+                  昨日 {fmtNum(comp.prev_messages || 0)} 条{excludeBots && botFiltered > 0 ? ` · 已剔除 bot ${fmtNum(botFiltered)} 条` : ''}
+                </p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader className='flex flex-row items-center justify-between pb-2'>
+                <CardTitle className='text-sm font-medium text-muted-foreground'>活跃发言人数</CardTitle>
+                <DeltaBadge pct={comp.users_delta_pct} />
+              </CardHeader>
+              <CardContent>
+                <div className='text-2xl font-bold tabular-nums'>{fmtNum(m.active_users || 0)}</div>
+                <p className='mt-1 text-xs text-muted-foreground'>昨日 {fmtNum(comp.prev_users || 0)} 人 · {d.group_name || '全部群'}</p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader className='flex flex-row items-center justify-between pb-2'>
+                <CardTitle className='text-sm font-medium text-muted-foreground'>跟打与赛文参与</CardTitle>
+                <DeltaBadge pct={comp.typing_delta_pct} />
+              </CardHeader>
+              <CardContent>
+                <div className='text-2xl font-bold tabular-nums'>{fmtNum((t.records || 0) + (contest.scores || 0))}</div>
+                <p className='mt-1 text-xs text-muted-foreground'>
+                  跟打 {fmtNum(t.records || 0)} ({fmtNum(t.users || 0)}人) · 赛文 {fmtNum(contest.scores || 0)}{aiContest.scores ? ` · AI赛 ${aiContest.scores}` : ''}
+                </p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader className='flex flex-row items-center justify-between pb-2'>
+                <CardTitle className='text-sm font-medium text-muted-foreground'>当日最快跟打</CardTitle>
+                {Number(t.pb_count || 0) > 0 && <Badge className='h-5 bg-emerald-600 px-1.5 text-[10px]'>破PB {t.pb_count}人</Badge>}
+              </CardHeader>
+              <CardContent>
+                <div className='text-2xl font-bold tabular-nums'>{topTyping[0] ? Number(topTyping[0].best_speed || 0).toFixed(1) : '—'}</div>
+                <p className='mt-1 truncate text-xs text-muted-foreground'>
+                  {topTyping[0] ? `${topTyping[0].user_name} · 均速 ${Number(topTyping[0].avg_speed || 0).toFixed(1)}` : '暂无跟打成绩'}
+                </p>
+              </CardContent>
+            </Card>
           </div>
 
+          <Card className='border-indigo-500/30 bg-gradient-to-br from-indigo-500/[0.04] via-background to-background'>
+            <CardHeader className='flex flex-row flex-wrap items-center justify-between gap-2 pb-3'>
+              <div className='flex items-center gap-2'>
+                <Sparkles className='size-4 text-indigo-500' />
+                <div>
+                  <CardTitle className='text-base'>今日 AI 核心话题速览</CardTitle>
+                  <CardDescription>基于真人有效对话提炼核心看点与待办，不再只看流水账数字</CardDescription>
+                </div>
+              </div>
+              <Button size='sm' variant='outline' className='h-8 text-xs' disabled={digestBusy} onClick={() => onGenerateDigest(digests.length > 0)}>
+                <Sparkles className={cn('mr-1.5 size-3.5', digestBusy && 'animate-spin')} />
+                {digestBusy ? 'AI 提炼中…' : (digests.length > 0 ? '重新提炼' : (gid ? '提炼本群今日话题' : '提炼 Top3 活跃群'))}
+              </Button>
+            </CardHeader>
+            <CardContent>
+              {digests.length > 0 ? (
+                <div className={cn('grid gap-4', digests.length > 1 && 'lg:grid-cols-2')}>
+                  {digests.map((dig: any) => (
+                    <div key={dig.group_id} className='rounded-xl border bg-card/80 p-4 space-y-2.5'>
+                      <div className='flex items-center justify-between gap-2'>
+                        <button
+                          type='button'
+                          onClick={() => setGid(String(dig.group_id))}
+                          className='flex items-center gap-2 text-left hover:underline'
+                        >
+                          <QQAvatar id={dig.group_id} name={dig.group_name} group />
+                          <span className='text-sm font-semibold'>{dig.group_name || dig.group_id}</span>
+                        </button>
+                        <div className='flex items-center gap-1.5'>
+                          <Badge variant='outline' className='font-mono text-[10px]'>{dig.msg_count || 0} 条样板</Badge>
+                          {dig.model && <Badge variant='secondary' className='font-mono text-[10px]'>{dig.model}</Badge>}
+                        </div>
+                      </div>
+                      <p className='text-sm leading-relaxed text-foreground/90'>{dig.summary}</p>
+                      {Array.isArray(dig.topics) && dig.topics.length > 0 && (
+                        <div className='flex flex-wrap gap-1.5 pt-0.5'>
+                          {dig.topics.map((tp: string, idx: number) => (
+                            <Badge key={idx} variant='secondary' className='text-[11px] font-normal'>{tp}</Badge>
+                          ))}
+                        </div>
+                      )}
+                      {Array.isArray(dig.pending) && dig.pending.length > 0 && (
+                        <div className='rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-700 dark:text-amber-300 space-y-1'>
+                          <div className='font-medium'>悬而未决 / 待跟进：</div>
+                          {dig.pending.map((pd: string, idx: number) => (
+                            <div key={idx}>• {pd}</div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className='flex flex-col items-center justify-center gap-2 py-6 text-center text-sm text-muted-foreground'>
+                  <div>{date} 尚未生成 AI 话题摘要</div>
+                  <Button size='sm' disabled={digestBusy} onClick={() => onGenerateDigest(false)}>
+                    <Sparkles className='mr-1.5 size-3.5' />立即调用 Low 通道秒出今日话题看点
+                  </Button>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
           <Card>
-            <CardHeader><CardTitle className='text-base'>24 小时消息分布</CardTitle></CardHeader>
-            <CardContent className='h-56'>
+            <CardHeader className='pb-2'>
+              <CardTitle className='text-base'>24 小时消息分布</CardTitle>
+              <CardDescription>{excludeBots ? '仅统计真人有效互动时段分布' : '包含机器人播报的全量消息时段分布'}</CardDescription>
+            </CardHeader>
+            <CardContent className='h-52'>
               <ResponsiveContainer width='100%' height='100%'>
                 <BarChart data={hours} margin={{ top: 6, right: 8, left: -18, bottom: 0 }}>
                   <CartesianGrid strokeDasharray='3 3' vertical={false} className='stroke-border' />
                   <XAxis dataKey='hour' tickLine={false} axisLine={false} fontSize={11} className='fill-muted-foreground' />
                   <YAxis tickLine={false} axisLine={false} fontSize={11} className='fill-muted-foreground' />
                   <Tooltip contentStyle={{ borderRadius: 8, fontSize: 12 }} />
-                  <Bar dataKey='count' name='消息数' fill='currentColor' radius={[4, 4, 0, 0]} maxBarSize={18} />
+                  <Bar dataKey='count' name='消息数' fill='var(--chart-1, #4f46e5)' radius={[4, 4, 0, 0]} maxBarSize={20} />
                 </BarChart>
               </ResponsiveContainer>
             </CardContent>
@@ -674,54 +904,300 @@ export function ReportPage() {
 
           <div className='grid gap-4 lg:grid-cols-2'>
             <Card>
-              <CardHeader><CardTitle className='text-base'>当日发言榜</CardTitle></CardHeader>
+              <CardHeader className='flex flex-row items-center justify-between pb-2'>
+                <div>
+                  <CardTitle className='text-base'>当日{excludeBots ? '真人' : ''}发言榜</CardTitle>
+                  <CardDescription>点击成员可查看今日跨群发言明细与原文</CardDescription>
+                </div>
+                <Users className='size-4 text-muted-foreground' />
+              </CardHeader>
               <CardContent className='divide-y'>
-                {(m.top_senders || []).slice(0, 10).map((s: any, i: number) => (
-                  <div key={s.sender_id || i} className='flex items-center gap-3 py-2.5'>
-                    <span className={cn('flex size-6 items-center justify-center rounded-md text-xs font-bold', i < 3 ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground')}>{i + 1}</span>
+                {(m.top_senders || []).slice(0, 12).map((s: any, i: number) => (
+                  <button
+                    key={s.sender_id || i}
+                    type='button'
+                    onClick={() => openMember(String(s.sender_id), String(s.sender_name || s.sender_id))}
+                    className='flex w-full items-center gap-3 py-2.5 text-left transition-colors hover:bg-muted/40 px-1.5 rounded-md'
+                  >
+                    <span className={cn('flex size-6 shrink-0 items-center justify-center rounded-md text-xs font-bold', i < 3 ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground')}>{i + 1}</span>
                     <QQAvatar id={s.sender_id} name={s.sender_name} />
-                    <div className='min-w-0 flex-1 truncate text-sm font-medium'>{s.sender_name || s.sender_id}</div>
-                    <span className='font-mono text-sm font-semibold'>{fmtNum(s.messages)} 条</span>
-                  </div>
+                    <div className='min-w-0 flex-1'>
+                      <div className='truncate text-sm font-medium'>{s.sender_name || s.sender_id}</div>
+                      <div className='truncate text-[11px] text-muted-foreground'>
+                        占 {s.share_pct ?? 0}%{Array.isArray(s.groups) && s.groups.length > 0 ? ` · ${s.groups.slice(0, 2).join(' / ')}` : ''}
+                      </div>
+                    </div>
+                    <span className='font-mono text-sm font-semibold shrink-0'>{fmtNum(s.messages)} 条</span>
+                    <ArrowUpRight className='size-3.5 text-muted-foreground shrink-0' />
+                  </button>
                 ))}
+                {(!m.top_senders || m.top_senders.length === 0) && <Empty>暂无发言数据</Empty>}
               </CardContent>
             </Card>
             <Card>
-              <CardHeader><CardTitle className='text-base'>各群活跃排行</CardTitle></CardHeader>
+              <CardHeader className='flex flex-row items-center justify-between pb-2'>
+                <div>
+                  <CardTitle className='text-base'>各群活跃排行</CardTitle>
+                  <CardDescription>点击群名可直接下钻切换查看单群日报</CardDescription>
+                </div>
+                <MessagesSquare className='size-4 text-muted-foreground' />
+              </CardHeader>
               <CardContent className='divide-y'>
-                {(m.by_group || []).slice(0, 10).map((g: any, i: number) => (
-                  <div key={g.group_id || i} className='flex items-center gap-3 py-2.5'>
-                    <span className={cn('flex size-6 items-center justify-center rounded-md text-xs font-bold', i < 3 ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground')}>{i + 1}</span>
+                {(m.by_group || []).slice(0, 12).map((g: any, i: number) => (
+                  <button
+                    key={g.group_id || i}
+                    type='button'
+                    onClick={() => setGid(String(g.group_id) === gid ? '' : String(g.group_id))}
+                    className={cn(
+                      'flex w-full items-center gap-3 py-2.5 text-left transition-colors hover:bg-muted/40 px-1.5 rounded-md',
+                      String(g.group_id) === gid && 'bg-primary/5 ring-1 ring-primary/30',
+                    )}
+                  >
+                    <span className={cn('flex size-6 shrink-0 items-center justify-center rounded-md text-xs font-bold', i < 3 ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground')}>{i + 1}</span>
                     <QQAvatar id={g.group_id} name={g.group_name} group />
                     <div className='min-w-0 flex-1'>
                       <div className='truncate text-sm font-medium'>{g.group_name || g.group_id}</div>
                       <div className='text-xs text-muted-foreground'>{fmtNum(g.users || 0)} 人活跃</div>
                     </div>
-                    <span className='font-mono text-sm font-semibold'>{fmtNum(g.messages)} 条</span>
-                  </div>
+                    <span className='font-mono text-sm font-semibold shrink-0'>{fmtNum(g.messages)} 条</span>
+                  </button>
                 ))}
               </CardContent>
             </Card>
           </div>
 
+          <div className='grid gap-4 lg:grid-cols-2'>
+            <Card>
+              <CardHeader className='flex flex-row items-center justify-between pb-2'>
+                <div>
+                  <CardTitle className='text-base'>FM 今日打工战报</CardTitle>
+                  <CardDescription>今日群内答疑出工统计与最常呼唤 FM 的群友</CardDescription>
+                </div>
+                <Cpu className='size-4 text-muted-foreground' />
+              </CardHeader>
+              <CardContent className='space-y-4'>
+                <div className='grid grid-cols-3 gap-2'>
+                  <div className='rounded-lg border bg-muted/30 p-3'>
+                    <div className='text-[11px] text-muted-foreground'>今日群内回复</div>
+                    <div className='mt-0.5 font-mono text-lg font-bold'>{fmtNum(fmWork.replies || 0)} 次</div>
+                  </div>
+                  <div className='rounded-lg border bg-muted/30 p-3'>
+                    <div className='text-[11px] text-muted-foreground'>服务活跃群</div>
+                    <div className='mt-0.5 font-mono text-lg font-bold'>{fmtNum(fmWork.active_groups || 0)} 个</div>
+                  </div>
+                  <div className='rounded-lg border bg-muted/30 p-3'>
+                    <div className='text-[11px] text-muted-foreground'>RAG 记忆召回</div>
+                    <div className='mt-0.5 font-mono text-lg font-bold'>{fmtNum(fmWork.plugin_stats?.rag_hits || 0)} 次</div>
+                  </div>
+                </div>
+                <div>
+                  <div className='mb-2 text-xs font-medium text-muted-foreground'>最爱找 FM 聊天的群友 Top 5</div>
+                  {(fmWork.top_askers || []).length > 0 ? (
+                    <div className='divide-y'>
+                      {fmWork.top_askers.map((a: any, idx: number) => (
+                        <button
+                          key={a.sender_id || idx}
+                          type='button'
+                          onClick={() => openMember(String(a.sender_id), String(a.sender_name || a.sender_id))}
+                          className='flex w-full items-center gap-2.5 py-2 text-left hover:bg-muted/40 px-1 rounded'
+                        >
+                          <QQAvatar id={a.sender_id} name={a.sender_name} />
+                          <span className='min-w-0 flex-1 truncate text-sm'>{a.sender_name || a.sender_id}</span>
+                          <Badge variant='outline' className='font-mono text-xs'>{a.count} 次呼唤</Badge>
+                        </button>
+                      ))}
+                    </div>
+                  ) : <div className='text-xs text-muted-foreground py-3'>当日暂无呼唤记录</div>}
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className='flex flex-row items-center justify-between pb-2'>
+                <div>
+                  <CardTitle className='text-base'>今日赛文战报 & 手滑撤回榜</CardTitle>
+                  <CardDescription>赛文参与度与 {fmtNum(recalls.total || 0)} 条撤回现场</CardDescription>
+                </div>
+                <Trophy className='size-4 text-muted-foreground' />
+              </CardHeader>
+              <CardContent className='space-y-4'>
+                {Array.isArray(contest.items) && contest.items.length > 0 ? (
+                  <div className='flex flex-wrap gap-2'>
+                    {contest.items.slice(0, 6).map((ct: any) => (
+                      <div key={ct.key} className='rounded-lg border bg-muted/30 px-3 py-1.5 text-xs'>
+                        <span className='font-semibold'>{ct.name}</span>
+                        <span className='ml-1.5 text-muted-foreground font-mono'>{ct.scores}条/{ct.users}人 · 最高 {Number(ct.best_speed || 0).toFixed(1)}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className='text-xs text-muted-foreground'>今日暂无正式赛文成绩（AI赛 {aiContest.scores || 0} 条）</div>
+                )}
+
+                <div className='border-t pt-3 space-y-2.5'>
+                  <div className='flex items-center justify-between text-xs'>
+                    <span className='font-medium text-muted-foreground'>手滑撤回排行（共 {fmtNum(recalls.total || 0)} 次）</span>
+                    {d?.library?.sent > 0 && <span className='text-muted-foreground font-mono'>文库派发 {d.library.sent} 次</span>}
+                  </div>
+                  {(recalls.top_senders || []).length > 0 && (
+                    <div className='flex flex-wrap gap-1.5'>
+                      {recalls.top_senders.slice(0, 5).map((rs: any) => (
+                        <button
+                          key={rs.sender_id}
+                          type='button'
+                          onClick={() => openMember(String(rs.sender_id), String(rs.sender_name || rs.sender_id))}
+                          className='inline-flex items-center gap-1 rounded-full border bg-background px-2.5 py-1 text-xs hover:bg-muted'
+                        >
+                          <span>{rs.sender_name || rs.sender_id}</span>
+                          <span className='font-mono font-semibold text-rose-500'>×{rs.count}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {(recalls.recent || []).length > 0 ? (
+                    <div className='max-h-40 space-y-1.5 overflow-y-auto pr-1 text-xs'>
+                      {recalls.recent.slice(0, 8).map((rc: any, idx: number) => (
+                        <div key={idx} className='rounded-md border bg-muted/20 px-2.5 py-1.5'>
+                          <div className='flex items-center justify-between gap-2 text-[11px] text-muted-foreground'>
+                            <span className='font-medium text-foreground/80 truncate'>{rc.sender_name} · {rc.group_name}</span>
+                            <span className='font-mono shrink-0'>{rc.time_bj}</span>
+                          </div>
+                          <div className='mt-0.5 truncate text-foreground/90'>{rc.text}</div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : <div className='text-xs text-muted-foreground'>今日风平浪静，无人手滑撤回</div>}
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
           <Card>
-            <CardHeader><CardTitle className='text-base'>当日跟打成绩榜</CardTitle></CardHeader>
+            <CardHeader className='flex flex-row items-center justify-between pb-2'>
+              <div>
+                <CardTitle className='text-base'>当日跟打成绩榜</CardTitle>
+                <CardDescription>超越该群友历史最高瞬时速度时自动亮起「破 PB」徽章，点击成员可看详细发言</CardDescription>
+              </div>
+              {Number(t.pb_count || 0) > 0 && <Badge className='bg-emerald-600'>今日 {t.pb_count} 人突破 PB</Badge>}
+            </CardHeader>
             <CardContent className='divide-y'>
               {topTyping.length ? topTyping.slice(0, 15).map((r: any, i: number) => (
-                <div key={r.user_id || i} className='flex items-center gap-3 py-2.5'>
-                  <span className={cn('flex size-6 items-center justify-center rounded-md text-xs font-bold', i < 3 ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground')}>{r.rank || i + 1}</span>
+                <button
+                  key={r.user_id || i}
+                  type='button'
+                  onClick={() => openMember(String(r.user_id), String(r.user_name || r.user_id))}
+                  className='flex w-full items-center gap-3 py-2.5 text-left transition-colors hover:bg-muted/40 px-1.5 rounded-md'
+                >
+                  <span className={cn('flex size-6 shrink-0 items-center justify-center rounded-md text-xs font-bold', i < 3 ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground')}>{r.rank || i + 1}</span>
                   <QQAvatar id={r.user_id} name={r.user_name} />
                   <div className='min-w-0 flex-1'>
-                    <div className='truncate text-sm font-medium'>{r.user_name || r.user_id}</div>
-                    <div className='text-xs text-muted-foreground'>最高 {Number(r.best_speed || 0).toFixed(1)} · 键准 {Number(r.avg_accuracy || 0).toFixed(1)}% · 击键 {Number(r.avg_key_rate || 0).toFixed(2)} · {r.records || 0} 次</div>
+                    <div className='flex items-center gap-2'>
+                      <span className='truncate text-sm font-medium'>{r.user_name || r.user_id}</span>
+                      {r.is_pb && <Badge className='h-4 bg-emerald-600 px-1.5 text-[10px]'>新纪录 PB</Badge>}
+                    </div>
+                    <div className='text-xs text-muted-foreground'>
+                      最高 {Number(r.best_speed || 0).toFixed(1)}{r.prev_best != null ? ` (前极速 ${r.prev_best})` : ''} · 键准 {Number(r.avg_accuracy || 0).toFixed(1)}% · 击键 {Number(r.avg_key_rate || 0).toFixed(2)} · {r.records || 0} 次
+                    </div>
                   </div>
-                  <span className='font-mono text-sm font-semibold'>{Number(r.avg_speed || 0).toFixed(1)} 字/分</span>
-                </div>
+                  <span className='font-mono text-sm font-semibold shrink-0'>{Number(r.avg_speed || 0).toFixed(1)} 均速</span>
+                </button>
               )) : <Empty>当日暂无跟打成绩</Empty>}
             </CardContent>
           </Card>
         </>
       )}
+
+      <Sheet open={!!memberTitle} onOpenChange={(o) => { if (!o) { setMemberTitle(''); setMemberDetail(null) } }}>
+        <SheetContent className='w-full sm:max-w-lg overflow-y-auto'>
+          <SheetHeader>
+            <SheetTitle className='flex items-center gap-2'>
+              <QQAvatar id={memberDetail?.sender_id || ''} name={memberTitle} />
+              <span>{memberDetail?.sender_name || memberTitle}</span>
+            </SheetTitle>
+            <SheetDescription>{date} 当日详情 · 共发言 {memberDetail?.total_messages ?? '…'} 条</SheetDescription>
+          </SheetHeader>
+          {memberLoading || !memberDetail ? (
+            <div className='p-6 text-sm text-muted-foreground'>正在加载当日发言、成绩与撤回明细…</div>
+          ) : (
+            <div className='space-y-4 px-4 pb-6 pt-2'>
+              {memberDetail.typing?.records > 0 && (
+                <div className='grid grid-cols-3 gap-2 rounded-lg border bg-muted/30 p-3 text-xs'>
+                  <div><div className='text-muted-foreground'>跟打次数</div><div className='font-mono font-bold text-sm'>{memberDetail.typing.records} 次</div></div>
+                  <div><div className='text-muted-foreground'>今日极速 / 均速</div><div className='font-mono font-bold text-sm'>{Number(memberDetail.typing.best_speed || 0).toFixed(1)} / {Number(memberDetail.typing.avg_speed || 0).toFixed(1)}</div></div>
+                  <div><div className='text-muted-foreground'>键准 / 击键</div><div className='font-mono font-bold text-sm'>{Number(memberDetail.typing.avg_accuracy || 0).toFixed(1)}% / {Number(memberDetail.typing.avg_key_rate || 0).toFixed(2)}</div></div>
+                </div>
+              )}
+              {Array.isArray(memberDetail.groups) && memberDetail.groups.length > 0 && (
+                <div className='flex flex-wrap gap-1.5'>
+                  {memberDetail.groups.map((g: any) => (
+                    <Badge key={g.group_id} variant='secondary' className='text-xs'>{g.group_name}: {g.messages}条</Badge>
+                  ))}
+                </div>
+              )}
+              {Array.isArray(memberDetail.recalls) && memberDetail.recalls.length > 0 && (
+                <div className='rounded-lg border border-rose-500/30 bg-rose-500/5 p-3 space-y-1 text-xs'>
+                  <div className='font-medium text-rose-600 dark:text-rose-400'>当日撤回 ({memberDetail.recalls.length} 条)</div>
+                  {memberDetail.recalls.map((rc: any, idx: number) => (
+                    <div key={idx} className='text-foreground/90'>[{rc.time_bj} {rc.group_name}] {rc.text}</div>
+                  ))}
+                </div>
+              )}
+              <div className='space-y-2'>
+                <div className='text-xs font-medium text-muted-foreground'>当日代表发言（最新 25 条）</div>
+                {(memberDetail.recent_messages || []).length > 0 ? (
+                  <div className='space-y-2 max-h-96 overflow-y-auto pr-1'>
+                    {memberDetail.recent_messages.map((rm: any, idx: number) => (
+                      <div key={idx} className='rounded-lg border bg-card p-2.5 text-xs'>
+                        <div className='flex items-center justify-between text-[11px] text-muted-foreground mb-1'>
+                          <span>{rm.group_name}</span>
+                          <span className='font-mono'>{rm.time_bj}</span>
+                        </div>
+                        <div className='whitespace-pre-wrap break-words text-foreground/95'>{rm.text}</div>
+                      </div>
+                    ))}
+                  </div>
+                ) : <div className='text-xs text-muted-foreground'>无纯文本发言记录</div>}
+              </div>
+            </div>
+          )}
+        </SheetContent>
+      </Sheet>
+
+      <Sheet open={sendOpen} onOpenChange={setSendOpen}>
+        <SheetContent className='w-full sm:max-w-lg'>
+          <SheetHeader>
+            <SheetTitle>生成并推送今日群日报到 QQ 群</SheetTitle>
+            <SheetDescription>预览并可微调简报文案，确认后将直接通过 FM 发送到选定 QQ 群</SheetDescription>
+          </SheetHeader>
+          <div className='space-y-4 px-4 pt-4'>
+            <div className='space-y-1.5'>
+              <label className='text-xs font-medium text-muted-foreground'>发送目标群</label>
+              <select
+                value={sendGid}
+                onChange={(e) => {
+                  const v = e.target.value
+                  setSendGid(v)
+                  const gn = groups.find((x) => String(x.group_id) === v)?.name || v
+                  setSendText(buildDailyShareText(d, gn))
+                }}
+                className='h-9 w-full rounded-md border bg-background px-3 text-sm'
+              >
+                {groups.map((g) => <option key={g.group_id} value={g.group_id}>{g.name || g.group_id} ({g.group_id})</option>)}
+              </select>
+            </div>
+            <div className='space-y-1.5'>
+              <label className='text-xs font-medium text-muted-foreground'>简报内容预览</label>
+              <Textarea value={sendText} onChange={(e) => setSendText(e.target.value)} rows={12} className='font-sans text-sm leading-relaxed' />
+            </div>
+            <div className='flex justify-end gap-2'>
+              <Button variant='outline' onClick={() => setSendOpen(false)}>取消</Button>
+              <Button disabled={sendBusy} onClick={onSendToGroup}>
+                <Send className='mr-1.5 size-3.5' />{sendBusy ? '发送中…' : '确认发送到 QQ 群'}
+              </Button>
+            </div>
+          </div>
+        </SheetContent>
+      </Sheet>
     </div>
   )
 }

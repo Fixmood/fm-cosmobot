@@ -6573,59 +6573,264 @@ def contests_catalog(db: sqlite3.Connection) -> dict:
     return {"ok": True, "count": len(items), "items": items}
 
 
-# ── 群日报（messages + typing + contest） ────────────────
+# ── 群日报（messages + typing + contest + recalls + fm_work + AI digest） ────────
+
+_BOT_NAME_TOKENS = ("分身", "人机", "机器人", "小叽", "小极")
+
+
+def _is_likely_bot(sender_id: object, sender_name: object, known_ids: set[str]) -> bool:
+    sid = str(sender_id or "").strip()
+    if sid and sid in known_ids:
+        return True
+    name = str(sender_name or "").strip()
+    if any(tok in name for tok in _BOT_NAME_TOKENS):
+        return True
+    return False
+
+
+def _daily_bot_ids(db: sqlite3.Connection) -> set[str]:
+    ids = {str(k).strip() for k in bot_guard_accounts(read_setting(db, "bot_guard", {})).keys() if str(k).strip()}
+    bot_db = "/botdata/cosmobot.sqlite3"
+    if os.path.exists(bot_db):
+        try:
+            cdb = sqlite3.connect(f"file:{bot_db}?mode=ro", uri=True, timeout=2.0)
+            try:
+                for row in cdb.execute("SELECT DISTINCT sender_id FROM chat_log WHERE is_bot=1 AND sender_id IS NOT NULL"):
+                    sid = str(row[0] or "").strip()
+                    if sid and sid != "rpc":
+                        ids.add(sid)
+            finally:
+                cdb.close()
+        except Exception:
+            pass
+    return ids
+
+
+def _query_day_messages(db: sqlite3.Connection, start: float, end: float, group_id: str) -> list[sqlite3.Row]:
+    group_sql = " AND group_id=?" if group_id else ""
+    group_params = [group_id] if group_id else []
+    params = [start, end] + group_params + [start, end] + group_params
+    return db.execute(
+        "SELECT platform,message_id,group_id,MAX(group_name) AS group_name,"
+        "sender_id,MAX(sender_name) AS sender_name,MAX(text) AS text,MAX(occurred_at) AS occurred_at FROM ("
+        "SELECT platform,message_id,group_id,group_name,sender_id,sender_name,text,occurred_at FROM recent_messages "
+        "WHERE occurred_at>=? AND occurred_at<?" + group_sql +
+        " UNION ALL "
+        "SELECT platform,message_id,group_id,group_name,sender_id,sender_name,text,occurred_at FROM message_archive "
+        "WHERE occurred_at>=? AND occurred_at<?" + group_sql +
+        ") GROUP BY platform,message_id",
+        tuple(params),
+    ).fetchall()
+
+
+def _pct_delta(cur: float, prev: float) -> float | None:
+    if prev <= 0:
+        return None
+    return round(((cur - prev) / prev) * 100.0, 1)
+
+
+def _bj_utc_range(start_ts: float, end_ts: float) -> tuple[str, str]:
+    s = datetime.fromtimestamp(start_ts, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    e = datetime.fromtimestamp(end_ts, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    return s, e
+
+
+def _fmt_bj_hm(ts: float) -> str:
+    try:
+        return datetime.fromtimestamp(float(ts), timezone(timedelta(hours=8))).strftime("%H:%M")
+    except Exception:
+        return ""
+
+
+def _collect_fm_daily_work(start_ts: float, end_ts: float, group_id: str, bot_ids: set[str]) -> dict:
+    import urllib.request as _ur
+    out: dict = {"replies": 0, "active_groups": 0, "top_askers": [], "plugin_stats": {}}
+    bot_db = "/botdata/cosmobot.sqlite3"
+    if os.path.exists(bot_db):
+        try:
+            start_utc, end_utc = _bj_utc_range(start_ts, end_ts)
+            cdb = sqlite3.connect(f"file:{bot_db}?mode=ro", uri=True, timeout=2.0)
+            cdb.row_factory = sqlite3.Row
+            try:
+                g_cond = " AND chat_id=?" if group_id else ""
+                g_args: list = [int(group_id)] if (group_id and group_id.isdigit()) else []
+                if group_id and not g_args:
+                    g_cond = ""
+                rep_rows = cdb.execute(
+                    "SELECT chat_id, COUNT(*) AS n FROM chat_log "
+                    "WHERE recorded_at>=? AND recorded_at<? AND platform_key='PlatformQQ' AND kind_key='ChatGroup' AND is_bot=1" + g_cond +
+                    " GROUP BY chat_id",
+                    tuple([start_utc, end_utc] + g_args),
+                ).fetchall()
+                out["replies"] = sum(int(r["n"] or 0) for r in rep_rows)
+                out["active_groups"] = len(rep_rows)
+                asker_rows = cdb.execute(
+                    "SELECT c.sender_id, COALESCE(NULLIF(MAX(c.sender_username),''), c.sender_id) AS sender_name, COUNT(*) AS n "
+                    "FROM chat_log c "
+                    "WHERE c.recorded_at>=? AND c.recorded_at<? AND c.platform_key='PlatformQQ' AND c.kind_key='ChatGroup' "
+                    "AND c.is_bot=0 AND (LOWER(c.body_text) LIKE '%fm%' OR c.reply_to_message_id IN ("
+                    "  SELECT message_id FROM chat_log WHERE is_bot=1 AND recorded_at>=? AND recorded_at<?"
+                    "))" + (" AND c.chat_id=?" if g_args else "") +
+                    " GROUP BY c.sender_id ORDER BY n DESC LIMIT 8",
+                    tuple([start_utc, end_utc, start_utc, end_utc] + g_args),
+                ).fetchall()
+                askers = []
+                for r in asker_rows:
+                    sid = str(r["sender_id"] or "").strip()
+                    sname = str(r["sender_name"] or sid)
+                    if not sid or _is_likely_bot(sid, sname, bot_ids):
+                        continue
+                    askers.append({"sender_id": sid, "sender_name": sname, "count": int(r["n"] or 0)})
+                    if len(askers) >= 5:
+                        break
+                out["top_askers"] = askers
+            finally:
+                cdb.close()
+        except Exception:
+            pass
+    try:
+        req = _ur.Request("http://172.20.0.1:18788/health", method="GET")
+        with _ur.urlopen(req, timeout=1.5) as resp:
+            h = json.loads(resp.read().decode("utf-8", "ignore"))
+            if isinstance(h.get("plugin_stats"), dict):
+                out["plugin_stats"] = h["plugin_stats"]
+    except Exception:
+        pass
+    return out
+
+
+def _format_digest_row(row: sqlite3.Row) -> dict:
+    try:
+        topics = json.loads(row["topics_json"] or "[]")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        topics = []
+    try:
+        pending = json.loads(row["pending_json"] or "[]")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        pending = []
+    return {
+        "group_id": str(row["group_id"] or ""),
+        "group_name": str(row["group_name"] or row["group_id"] or ""),
+        "summary": str(row["summary"] or ""),
+        "topics": topics if isinstance(topics, list) else [],
+        "pending": pending if isinstance(pending, list) else [],
+        "msg_count": int(row["msg_count"] or 0),
+        "char_count": int(row["char_count"] or 0),
+        "model": str(row["model"] or ""),
+        "created_at": float(row["created_at"] or 0.0),
+        "verified": bool(row["verified"]),
+    }
+
 
 def daily_report_response(db: sqlite3.Connection, query: dict) -> dict:
-    """GET /reports/daily?group_id=&date=：群日报数据（消息量/活跃人数/Top打字/赛文参与）。"""
+    # GET /reports/daily?group_id=&date=&exclude_bots=：群日报全维数据
     group_raw = query_value(query, "group_id").strip() or query_value(query, "group").strip()
     group_id = resolve_group_id(db, group_raw) if group_raw else ""
     date_text = china_date_text(query_value(query, "date").strip())
+    exclude_bots = (query_value(query, "exclude_bots").strip() or "1") != "0"
     start, end = china_day_range(date_text)
-    group_sql = " AND group_id=?" if group_id else ""
-    group_params = [group_id] if group_id else []
-    message_params = [start, end] + group_params + [start, end] + group_params
-    messages_row = db.execute(
-        "SELECT COUNT(*) AS messages,COUNT(DISTINCT sender_id) AS users FROM ("
-        "SELECT platform,message_id,group_id,sender_id FROM recent_messages "
-        "WHERE occurred_at>=? AND occurred_at<?" + group_sql +
-        " UNION SELECT platform,message_id,group_id,sender_id FROM message_archive "
-        "WHERE occurred_at>=? AND occurred_at<?" + group_sql + ")",
-        tuple(message_params),
-    ).fetchone()
-    hour_rows = db.execute(
-        "SELECT CAST((occurred_at + 28800) % 86400 / 3600 AS INTEGER) AS hour,"
-        "COUNT(*) AS messages FROM ("
-        "SELECT occurred_at,sender_id,group_id FROM recent_messages "
-        "WHERE occurred_at>=? AND occurred_at<?" + group_sql +
-        " UNION ALL SELECT occurred_at,sender_id,group_id FROM message_archive "
-        "WHERE occurred_at>=? AND occurred_at<?" + group_sql +
-        ") GROUP BY hour ORDER BY hour",
-        tuple(message_params),
-    ).fetchall()
+    prev_start, prev_end = start - 86400.0, start
+    bot_ids = _daily_bot_ids(db)
+
+    all_rows = _query_day_messages(db, start, end, group_id)
+    prev_rows = _query_day_messages(db, prev_start, prev_end, group_id)
+
     by_hour = [0] * 24
-    for row in hour_rows:
-        hour = int(row["hour"] or 0)
-        if 0 <= hour < 24:
-            by_hour[hour] = int(row["messages"] or 0)
-    sender_rows = db.execute(
-        "SELECT sender_id,MAX(sender_name) AS sender_name,COUNT(*) AS messages FROM ("
-        "SELECT sender_id,sender_name,group_id FROM recent_messages "
-        "WHERE occurred_at>=? AND occurred_at<?" + group_sql +
-        " UNION ALL SELECT sender_id,sender_name,group_id FROM message_archive "
-        "WHERE occurred_at>=? AND occurred_at<?" + group_sql +
-        ") GROUP BY sender_id ORDER BY messages DESC LIMIT 8",
-        tuple(message_params),
-    ).fetchall()
-    group_rows = db.execute(
-        "SELECT group_id,MAX(group_name) AS group_name,COUNT(*) AS messages,"
-        "COUNT(DISTINCT sender_id) AS users FROM ("
-        "SELECT group_id,group_name,sender_id FROM recent_messages "
-        "WHERE occurred_at>=? AND occurred_at<?"
-        " UNION ALL SELECT group_id,group_name,sender_id FROM message_archive "
-        "WHERE occurred_at>=? AND occurred_at<?"
-        ") GROUP BY group_id ORDER BY messages DESC LIMIT 20",
-        (start, end, start, end),
-    ).fetchall()
+    sender_counts: dict[str, dict] = {}
+    bot_counts: dict[str, dict] = {}
+    group_counts: dict[str, dict] = {}
+    human_total = 0
+    bot_total = 0
+    human_users: set[str] = set()
+
+    for r in all_rows:
+        sid = str(r["sender_id"] or "").strip()
+        sname = str(r["sender_name"] or sid)
+        gid = str(r["group_id"] or "").strip()
+        gname = str(r["group_name"] or gid)
+        is_bot = _is_likely_bot(sid, sname, bot_ids)
+        if is_bot:
+            bot_total += 1
+            b = bot_counts.setdefault(sid, {"sender_id": sid, "sender_name": sname, "messages": 0})
+            if sname and len(sname) > len(b["sender_name"]):
+                b["sender_name"] = sname
+            b["messages"] += 1
+            if exclude_bots:
+                continue
+        human_total += 1
+        if sid:
+            human_users.add(sid)
+        try:
+            hr = int(((float(r["occurred_at"] or 0) + 28800.0) % 86400.0) // 3600)
+            if 0 <= hr < 24:
+                by_hour[hr] += 1
+        except Exception:
+            pass
+        if sid:
+            sc = sender_counts.setdefault(sid, {"sender_id": sid, "sender_name": sname, "messages": 0, "groups": set()})
+            if sname and not _is_likely_bot(sid, sname, set()):
+                sc["sender_name"] = sname
+            sc["messages"] += 1
+            if gid:
+                sc["groups"].add(gname or gid)
+        if gid:
+            gc = group_counts.setdefault(gid, {"group_id": gid, "group_name": gname, "messages": 0, "users": set()})
+            if gname:
+                gc["group_name"] = gname
+            gc["messages"] += 1
+            if sid:
+                gc["users"].add(sid)
+
+    if group_id:
+        full_rows = _query_day_messages(db, start, end, "")
+        group_counts = {}
+        for r in full_rows:
+            sid = str(r["sender_id"] or "").strip()
+            sname = str(r["sender_name"] or sid)
+            gid = str(r["group_id"] or "").strip()
+            gname = str(r["group_name"] or gid)
+            if exclude_bots and _is_likely_bot(sid, sname, bot_ids):
+                continue
+            if gid:
+                gc = group_counts.setdefault(gid, {"group_id": gid, "group_name": gname, "messages": 0, "users": set()})
+                if gname:
+                    gc["group_name"] = gname
+                gc["messages"] += 1
+                if sid:
+                    gc["users"].add(sid)
+
+    prev_human_total = 0
+    prev_human_users: set[str] = set()
+    for r in prev_rows:
+        sid = str(r["sender_id"] or "").strip()
+        sname = str(r["sender_name"] or sid)
+        if exclude_bots and _is_likely_bot(sid, sname, bot_ids):
+            continue
+        prev_human_total += 1
+        if sid:
+            prev_human_users.add(sid)
+
+    top_senders = sorted(sender_counts.values(), key=lambda x: -x["messages"])[:15]
+    for s in top_senders:
+        s["share_pct"] = round((s["messages"] / human_total) * 100.0, 1) if human_total else 0.0
+        s["groups"] = sorted(s["groups"])[:3]
+
+    by_group = sorted(
+        (
+            {
+                "group_id": g["group_id"],
+                "group_name": g["group_name"],
+                "messages": g["messages"],
+                "users": len(g["users"]),
+            }
+            for g in group_counts.values()
+        ),
+        key=lambda x: -x["messages"],
+    )[:20]
+
+    bot_senders = sorted(bot_counts.values(), key=lambda x: -x["messages"])[:10]
+
+    group_params = [group_id] if group_id else []
     typing_where = "recorded_at>=? AND recorded_at<?" + (" AND chat_id=?" if group_id else "")
     typing_params = [start, end] + group_params
     typing_rows = db.execute(
@@ -6633,7 +6838,7 @@ def daily_report_response(db: sqlite3.Connection, query: dict) -> dict:
         "COUNT(*) AS records,MAX(speed) AS best_speed,AVG(speed) AS avg_speed,"
         "AVG(accuracy) AS avg_accuracy,AVG(key_rate) AS avg_key_rate "
         "FROM typing_scores WHERE " + typing_where +
-        " GROUP BY user_id ORDER BY best_speed DESC LIMIT 10",
+        " GROUP BY user_id ORDER BY best_speed DESC LIMIT 15",
         tuple(typing_params),
     ).fetchall()
     typing_totals = db.execute(
@@ -6641,6 +6846,45 @@ def daily_report_response(db: sqlite3.Connection, query: dict) -> dict:
         "FROM typing_scores WHERE " + typing_where,
         tuple(typing_params),
     ).fetchone()
+    prev_typing = db.execute(
+        "SELECT COUNT(*) AS records,COUNT(DISTINCT user_id) AS users,MAX(speed) AS best_speed "
+        "FROM typing_scores WHERE recorded_at>=? AND recorded_at<?" + (" AND chat_id=?" if group_id else ""),
+        tuple([prev_start, prev_end] + group_params),
+    ).fetchone()
+
+    pb_map: dict[str, float] = {}
+    uid_list = [str(r["user_id"]) for r in typing_rows if r["user_id"]]
+    if uid_list:
+        placeholders = ",".join("?" * len(uid_list))
+        for pbr in db.execute(
+            f"SELECT user_id, MAX(speed) AS hist_best FROM typing_scores WHERE recorded_at<? AND user_id IN ({placeholders}) GROUP BY user_id",
+            tuple([start] + uid_list),
+        ).fetchall():
+            if pbr["hist_best"] is not None:
+                pb_map[str(pbr["user_id"])] = float(pbr["hist_best"])
+
+    typing_top = []
+    pb_count = 0
+    for index, row in enumerate(typing_rows, 1):
+        uid = str(row["user_id"] or "")
+        best_v = maybe_float(row["best_speed"]) or 0.0
+        hist_v = pb_map.get(uid)
+        is_pb = (hist_v is not None and best_v > hist_v + 0.05)
+        if is_pb:
+            pb_count += 1
+        typing_top.append({
+            "rank": index,
+            "user_id": uid,
+            "user_name": row["user_name"],
+            "records": int(row["records"]),
+            "best_speed": maybe_float(row["best_speed"]),
+            "avg_speed": maybe_float(row["avg_speed"]),
+            "avg_accuracy": maybe_float(row["avg_accuracy"]),
+            "avg_key_rate": maybe_float(row["avg_key_rate"]),
+            "prev_best": round(hist_v, 1) if hist_v is not None else None,
+            "is_pb": is_pb,
+        })
+
     contest_rows = db.execute(
         "SELECT contest_key,MAX(contest_name) AS contest_name,COUNT(*) AS scores,"
         "COUNT(DISTINCT user_id) AS users,MAX(speed) AS best_speed "
@@ -6658,77 +6902,326 @@ def daily_report_response(db: sqlite3.Connection, query: dict) -> dict:
         (" AND chat_id=?" if group_id else ""),
         tuple([start, end] + group_params),
     ).fetchone()[0]
-    recall_count = db.execute(
-        "SELECT COUNT(*) FROM recall_records WHERE recalled_ts>=? AND recalled_ts<?" +
-        (" AND group_id=?" if group_id else ""),
+
+    recall_rows = db.execute(
+        "SELECT group_id, group_name, sender_id, sender_name, text, recalled_ts "
+        "FROM recall_records WHERE recalled_ts>=? AND recalled_ts<?" +
+        (" AND group_id=?" if group_id else "") +
+        " ORDER BY recalled_ts DESC",
         tuple([start, end] + group_params),
-    ).fetchone()[0]
+    ).fetchall()
+    recall_senders: dict[str, dict] = {}
+    recent_recalls = []
+    for rr in recall_rows:
+        rsid = str(rr["sender_id"] or "").strip()
+        rsname = str(rr["sender_name"] or rsid)
+        if rsid:
+            rc_item = recall_senders.setdefault(rsid, {"sender_id": rsid, "sender_name": rsname, "count": 0})
+            rc_item["count"] += 1
+        if len(recent_recalls) < 15:
+            recent_recalls.append({
+                "group_id": str(rr["group_id"] or ""),
+                "group_name": str(rr["group_name"] or rr["group_id"] or ""),
+                "sender_id": rsid,
+                "sender_name": rsname,
+                "text": str(rr["text"] or "").strip()[:160] or "[图片/媒体消息]",
+                "recalled_ts": float(rr["recalled_ts"] or 0.0),
+                "time_bj": _fmt_bj_hm(float(rr["recalled_ts"] or 0.0)),
+            })
+
     digest = None
+    digests = []
     if group_id:
         digest_row = db.execute(
             "SELECT * FROM group_digests WHERE platform='qq' AND group_id=? AND day=?",
             (group_id, date_text),
         ).fetchone()
         if digest_row:
-            try:
-                topics = json.loads(digest_row["topics_json"] or "[]")
-            except (TypeError, ValueError, json.JSONDecodeError):
-                topics = []
-            digest = {
-                "summary": digest_row["summary"], "topics": topics,
-                "msg_count": int(digest_row["msg_count"] or 0),
-                "char_count": int(digest_row["char_count"] or 0),
-                "model": digest_row["model"], "verified": bool(digest_row["verified"]),
-            }
+            digest = _format_digest_row(digest_row)
+            digests = [digest]
+    else:
+        for drow in db.execute(
+            "SELECT * FROM group_digests WHERE platform='qq' AND day=? ORDER BY msg_count DESC LIMIT 8",
+            (date_text,),
+        ).fetchall():
+            digests.append(_format_digest_row(drow))
+
+    cur_typing_cnt = int(typing_totals["records"] or 0)
+    prev_typing_cnt = int(prev_typing["records"] or 0)
+    fm_work = _collect_fm_daily_work(start, end, group_id, bot_ids)
+
     return {
-        "ok": True, "group_id": group_id,
+        "ok": True,
+        "group_id": group_id,
         "group_name": group_display_name(db, group_id) if group_id else "全部群",
         "date": date_text,
+        "exclude_bots": exclude_bots,
+        "comparison": {
+            "prev_messages": prev_human_total,
+            "messages_delta_pct": _pct_delta(human_total, prev_human_total),
+            "prev_users": len(prev_human_users),
+            "users_delta_pct": _pct_delta(len(human_users), len(prev_human_users)),
+            "prev_typing_records": prev_typing_cnt,
+            "typing_delta_pct": _pct_delta(cur_typing_cnt, prev_typing_cnt),
+            "prev_best_speed": maybe_float(prev_typing["best_speed"]),
+        },
         "messages": {
-            "total": int(messages_row["messages"] or 0),
-            "active_users": int(messages_row["users"] or 0),
+            "total": human_total,
+            "active_users": len(human_users),
+            "bot_filtered_messages": bot_total,
+            "bot_senders": bot_senders,
             "by_hour": by_hour,
-            "top_senders": [
-                {"sender_id": row["sender_id"], "sender_name": row["sender_name"],
-                 "messages": int(row["messages"])}
-                for row in sender_rows
-            ],
-            "by_group": [
-                {"group_id": row["group_id"], "group_name": row["group_name"],
-                 "messages": int(row["messages"]), "users": int(row["users"])}
-                for row in group_rows
-            ],
+            "top_senders": top_senders,
+            "by_group": by_group,
         },
         "typing": {
-            "records": int(typing_totals["records"] or 0),
+            "records": cur_typing_cnt,
             "users": int(typing_totals["users"] or 0),
-            "top": [
-                {"rank": index, "user_id": row["user_id"], "user_name": row["user_name"],
-                 "records": int(row["records"]), "best_speed": maybe_float(row["best_speed"]),
-                 "avg_speed": maybe_float(row["avg_speed"]),
-                 "avg_accuracy": maybe_float(row["avg_accuracy"]),
-                 "avg_key_rate": maybe_float(row["avg_key_rate"])}
-                for index, row in enumerate(typing_rows, 1)
-            ],
+            "pb_count": pb_count,
+            "top": typing_top,
         },
         "contest": {
             "scores": sum(int(row["scores"]) for row in contest_rows),
-            "users": len({str(row["contest_key"]) for row in contest_rows}),
+            "users": sum(int(row["users"]) for row in contest_rows),
             "items": [
-                {"key": row["contest_key"], "name": row["contest_name"],
-                 "scores": int(row["scores"]), "users": int(row["users"]),
-                 "best_speed": maybe_float(row["best_speed"])}
+                {
+                    "key": row["contest_key"],
+                    "name": row["contest_name"],
+                    "scores": int(row["scores"]),
+                    "users": int(row["users"]),
+                    "best_speed": maybe_float(row["best_speed"]),
+                }
                 for row in contest_rows
             ],
         },
         "ai_contest": {
-            "scores": int(ai_row["scores"] or 0), "users": int(ai_row["users"] or 0),
+            "scores": int(ai_row["scores"] or 0),
+            "users": int(ai_row["users"] or 0),
             "best_speed": maybe_float(ai_row["best_speed"]),
         },
-        "library": {"sent": int(sent_count or 0), "recalls": int(recall_count or 0)},
+        "library": {"sent": int(sent_count or 0), "recalls": len(recall_rows)},
+        "recalls": {
+            "total": len(recall_rows),
+            "top_senders": sorted(recall_senders.values(), key=lambda x: -x["count"])[:8],
+            "recent": recent_recalls,
+        },
+        "fm_work": fm_work,
         "digest": digest,
+        "digests": digests,
     }
 
+
+def daily_member_detail_response(db: sqlite3.Connection, query: dict) -> dict:
+    # GET /reports/daily/member?sender_id=&date=&group_id=
+    sender_id = canonical_user_id(query_value(query, "sender_id"))
+    if not sender_id:
+        return {"ok": False, "error": "缺少 sender_id"}
+    group_raw = query_value(query, "group_id").strip() or query_value(query, "group").strip()
+    group_id = resolve_group_id(db, group_raw) if group_raw else ""
+    date_text = china_date_text(query_value(query, "date").strip())
+    start, end = china_day_range(date_text)
+    rows = _query_day_messages(db, start, end, group_id)
+    mine = [r for r in rows if str(r["sender_id"] or "").strip() == sender_id]
+    mine.sort(key=lambda r: -float(r["occurred_at"] or 0.0))
+
+    sender_name = sender_id
+    grp_map: dict[str, dict] = {}
+    recent_msgs = []
+    for r in mine:
+        sn = str(r["sender_name"] or "").strip()
+        if sn and sender_name == sender_id:
+            sender_name = sn
+        gid = str(r["group_id"] or "").strip()
+        gname = str(r["group_name"] or gid)
+        if gid:
+            g_item = grp_map.setdefault(gid, {"group_id": gid, "group_name": gname, "messages": 0})
+            g_item["messages"] += 1
+        txt = str(r["text"] or "").strip()
+        if txt and len(recent_msgs) < 25:
+            recent_msgs.append({
+                "group_id": gid,
+                "group_name": gname,
+                "text": txt[:240],
+                "time_bj": _fmt_bj_hm(float(r["occurred_at"] or 0.0)),
+            })
+
+    t_cond = "recorded_at>=? AND recorded_at<? AND user_id=?" + (" AND chat_id=?" if group_id else "")
+    t_args = [start, end, sender_id] + ([group_id] if group_id else [])
+    t_row = db.execute(
+        "SELECT COUNT(*) AS records, MAX(speed) AS best_speed, AVG(speed) AS avg_speed, "
+        "AVG(accuracy) AS avg_accuracy, AVG(key_rate) AS avg_key_rate FROM typing_scores WHERE " + t_cond,
+        tuple(t_args),
+    ).fetchone()
+    r_rows = db.execute(
+        "SELECT group_name, text, recalled_ts FROM recall_records WHERE recalled_ts>=? AND recalled_ts<? AND sender_id=?"
+        + (" AND group_id=?" if group_id else "") + " ORDER BY recalled_ts DESC LIMIT 10",
+        tuple([start, end, sender_id] + ([group_id] if group_id else [])),
+    ).fetchall()
+    return {
+        "ok": True,
+        "date": date_text,
+        "sender_id": sender_id,
+        "sender_name": sender_name,
+        "total_messages": len(mine),
+        "groups": sorted(grp_map.values(), key=lambda x: -x["messages"]),
+        "recent_messages": recent_msgs,
+        "typing": {
+            "records": int(t_row["records"] or 0) if t_row else 0,
+            "best_speed": maybe_float(t_row["best_speed"]) if t_row else None,
+            "avg_speed": maybe_float(t_row["avg_speed"]) if t_row else None,
+            "avg_accuracy": maybe_float(t_row["avg_accuracy"]) if t_row else None,
+            "avg_key_rate": maybe_float(t_row["avg_key_rate"]) if t_row else None,
+        },
+        "recalls": [
+            {
+                "group_name": str(rr["group_name"] or ""),
+                "text": str(rr["text"] or "").strip()[:160] or "[图片/媒体消息]",
+                "time_bj": _fmt_bj_hm(float(rr["recalled_ts"] or 0.0)),
+            }
+            for rr in r_rows
+        ],
+    }
+
+
+def _extract_json_block(raw_text: str) -> dict:
+    txt = str(raw_text or "").strip()
+    if "```" in txt:
+        for part in txt.split("```"):
+            p = part.strip()
+            if p.startswith("json"):
+                p = p[4:].strip()
+            if p.startswith("{"):
+                txt = p
+                break
+    start = txt.find("{")
+    end = txt.rfind("}")
+    if start >= 0 and end > start:
+        return json.loads(txt[start:end + 1])
+    return json.loads(txt)
+
+
+def _summarize_group_day_ai(group_name: str, date_text: str, msg_lines: list[str]) -> tuple[dict, str]:
+    import urllib.request as _ur
+    prompt = (
+        f"请阅读 QQ 群「{group_name}」在 {date_text} 的群聊精选片段，提炼真正有信息量的群日报摘要。\n"
+        "要求：\n"
+        "1. 严格输出 JSON 对象，包含 3 个字段：summary（2~3句干练自然人话，概括今天核心讨论、技术折腾、有趣梗或赛文战果，禁止空话套话）、"
+        "topics（3~5条短标签+要点数组，每条18字以内）、pending（0~3条当日未决问题或待办数组，没有就给空数组[]）。\n"
+        "2. 禁止编造群里没提到的用户名或事件。\n\n"
+        "群聊记录如下：\n" + "\n".join(msg_lines)
+    )
+    body = json.dumps({
+        "model": "gemini-4-hydrogen-low",
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.2,
+    }, ensure_ascii=False).encode("utf-8")
+    req = _ur.Request(
+        "http://172.20.0.1:18788/v1/chat/completions",
+        data=body,
+        headers={"Content-Type": "application/json", "Authorization": "Bearer local-bridge"},
+        method="POST",
+    )
+    with _ur.urlopen(req, timeout=28.0) as resp:
+        data = json.loads(resp.read().decode("utf-8", "ignore"))
+    content = (((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
+    model_used = str(data.get("model") or "gemini-4-hydrogen-low")
+    parsed = _extract_json_block(content)
+    return {
+        "summary": str(parsed.get("summary") or "").strip()[:400],
+        "topics": [str(x).strip()[:60] for x in (parsed.get("topics") or []) if str(x).strip()][:6],
+        "pending": [str(x).strip()[:80] for x in (parsed.get("pending") or []) if str(x).strip()][:4],
+    }, model_used
+
+
+def daily_digest_generate(db: sqlite3.Connection, payload: dict) -> dict:
+    # POST /reports/daily/digest：为单群或当日 Top 活跃群提炼 AI 话题摘要并写入 group_digests
+    group_raw = str(payload.get("group_id") or "").strip()
+    group_id = resolve_group_id(db, group_raw) if group_raw else ""
+    date_text = china_date_text(str(payload.get("date") or "").strip())
+    force = bool(payload.get("force", False))
+    start, end = china_day_range(date_text)
+    bot_ids = _daily_bot_ids(db)
+
+    all_rows = _query_day_messages(db, start, end, group_id)
+    by_gid: dict[str, list[sqlite3.Row]] = {}
+    gnames: dict[str, str] = {}
+    for r in all_rows:
+        gid = str(r["group_id"] or "").strip()
+        sid = str(r["sender_id"] or "").strip()
+        sname = str(r["sender_name"] or sid)
+        if not gid or _is_likely_bot(sid, sname, bot_ids):
+            continue
+        by_gid.setdefault(gid, []).append(r)
+        if r["group_name"]:
+            gnames[gid] = str(r["group_name"])
+
+    if group_id:
+        target_gids = [group_id] if group_id in by_gid else []
+    else:
+        target_gids = [g for g, _ in sorted(by_gid.items(), key=lambda kv: -len(kv[1]))[:3]]
+
+    generated: list[dict] = []
+    for gid in target_gids:
+        existing = db.execute(
+            "SELECT * FROM group_digests WHERE platform='qq' AND group_id=? AND day=?",
+            (gid, date_text),
+        ).fetchone()
+        if existing and not force:
+            generated.append(_format_digest_row(existing))
+            continue
+        rows = sorted(by_gid.get(gid) or [], key=lambda x: float(x["occurred_at"] or 0.0))
+        lines: list[str] = []
+        char_count = 0
+        for r in rows:
+            txt = str(r["text"] or "").strip()
+            if not txt:
+                continue
+            if ("赛文" in txt or "跟打器" in txt) and len(txt) > 180:
+                continue
+            hm = _fmt_bj_hm(float(r["occurred_at"] or 0.0))
+            sn = str(r["sender_name"] or r["sender_id"] or "群友")
+            clean = " ".join(txt.splitlines())[:130]
+            lines.append(f"[{hm}] {sn}: {clean}")
+            char_count += len(clean)
+        if len(lines) < 5:
+            continue
+        if len(lines) > 100:
+            step = max(1, (len(lines) - 50) // 50)
+            lines = lines[:-50:step][:50] + lines[-50:]
+        gname = gnames.get(gid) or group_display_name(db, gid) or gid
+        res, model_used = _summarize_group_day_ai(gname, date_text, lines)
+        if not res.get("summary"):
+            continue
+        now_ts = time.time()
+        db.execute(
+            "INSERT INTO group_digests (platform, group_id, group_name, day, summary, topics_json, decisions_json, people_json, pending_json, msg_count, char_count, model, created_at, verified, unverified_ids) "
+            "VALUES ('qq', ?, ?, ?, ?, ?, '[]', '[]', ?, ?, ?, ?, ?, 1, '[]') "
+            "ON CONFLICT(platform, group_id, day) DO UPDATE SET "
+            "group_name=excluded.group_name, summary=excluded.summary, topics_json=excluded.topics_json, "
+            "pending_json=excluded.pending_json, msg_count=excluded.msg_count, char_count=excluded.char_count, "
+            "model=excluded.model, created_at=excluded.created_at, verified=1",
+            (
+                gid,
+                gname,
+                date_text,
+                res["summary"],
+                json.dumps(res["topics"], ensure_ascii=False),
+                json.dumps(res["pending"], ensure_ascii=False),
+                len(rows),
+                char_count,
+                model_used,
+                now_ts,
+            ),
+        )
+        db.commit()
+        row_saved = db.execute(
+            "SELECT * FROM group_digests WHERE platform='qq' AND group_id=? AND day=?",
+            (gid, date_text),
+        ).fetchone()
+        if row_saved:
+            generated.append(_format_digest_row(row_saved))
+
+    return {"ok": True, "date": date_text, "count": len(generated), "digests": generated}
 
 class Api(BaseHTTPRequestHandler):
     db_path = ""
@@ -7333,6 +7826,8 @@ class Api(BaseHTTPRequestHandler):
             # 群日报
             if request.path == "/reports/daily":
                 return self.json(daily_report_response(db, query))
+            if request.path == "/reports/daily/member":
+                return self.json(daily_member_detail_response(db, query))
             return self.json({"ok": False, "error": "not found", "message": "not found"},
                              HTTPStatus.NOT_FOUND)
         finally:
@@ -7381,7 +7876,7 @@ class Api(BaseHTTPRequestHandler):
             "/library/session/recall-recent", "/library/session/recalled",
             "/library/classify",
             "/library/single/start", "/contest/session/start",
-            "/library/session/sent", "/ai-contest/text", "/ai-contest/policy", "/bot-guard/accounts",
+            "/library/session/sent", "/ai-contest/text", "/ai-contest/policy", "/bot-guard/accounts", "/reports/daily/digest",
         }:
             return self.json({"error": "not found"}, HTTPStatus.NOT_FOUND)
         try:
@@ -7472,6 +7967,15 @@ class Api(BaseHTTPRequestHandler):
             db = connect(self.db_path)
             try:
                 return self.json(bot_guard_check(db, payload))
+            finally:
+                db.close()
+
+        if request.path == "/reports/daily/digest":
+            db = connect(self.db_path)
+            try:
+                return self.json(daily_digest_generate(db, payload))
+            except Exception as exc:
+                return self.json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_GATEWAY)
             finally:
                 db.close()
 
