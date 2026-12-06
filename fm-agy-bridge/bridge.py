@@ -1433,6 +1433,8 @@ def _exec_ai_draw(prompt: str, provider: str = "codex", size: str = "1024x1024",
     req_p = (provider or "codex").strip().lower()
     if req_p in ("", "auto", "gpt", "chatgpt", "openai", "codex"):
         order = ["Codex", "BCF", "WeiLai", "Gemini"]
+    elif req_p in ("bcf_selfie",):
+        order = ["BCF", "Gemini", "WeiLai", "Codex"]
     elif req_p in ("gemini_fast", "gemini"):
         order = ["Gemini", "BCF", "WeiLai", "Codex"]
     elif req_p in ("bcf", "gpt-image-2"):
@@ -1557,7 +1559,7 @@ def _draw_world_selfie_cached(loc_desc: str, wiki_title: str = "", mode_str: str
         f"taking a spontaneous street selfie in {loc_desc or 'a lively city street'}, {mode_en}, {bg_hint}"
         f"natural daylight, smiling naturally at camera, genuine smartphone travel photo aesthetic, sharp face focus, no text, no watermark"
     )
-    _txt, img_url, _prov_used = _exec_ai_draw(prompt, provider="gemini_fast", size="1024x1024", fast_fail=True)
+    _txt, img_url, _prov_used = _exec_ai_draw(prompt, provider="bcf_selfie", size="1024x1024", fast_fail=True)
     if img_url:
         with _WORLD_SELFIE_LOCK:
             if len(_WORLD_SELFIE_CACHE) > 20:
