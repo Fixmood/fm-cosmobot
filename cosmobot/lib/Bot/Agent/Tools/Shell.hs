@@ -159,8 +159,8 @@ forkCompletionReport access owner message commandId =
     -- report. Right Nothing: another watcher already claimed this command.
     case outcome of
       Right (Just status) -> do
-        when (FMBridge.backgroundChatterAllowed message) $
-          void $ Chat.replyTo message (FMBridge.fmReplyBody (completionReportText commandId status))
+        when (FMBridge.backgroundChatterAllowed message && shouldPostCompletionReport status) $
+          void $ Chat.replyTo message (FMBridge.fmReplyBody (completionReportText status))
         void $ Resource.destroy access commandId
       _ -> pure ()
 
@@ -175,29 +175,27 @@ waitForCompletion command waited
         Command.Finished{} -> pure status
         Command.Running{} -> waitForCompletion command (waited + completionReportStepSeconds)
 
-completionReportText :: Text -> Command.CommandStatus -> Text
-completionReportText commandId status =
+shouldPostCompletionReport :: Command.CommandStatus -> Bool
+shouldPostCompletionReport status =
+  case status of
+    Command.Finished (Right _) stdoutText stderrText ->
+      not (Text.null (Text.strip (stdoutText <> stderrText)))
+    _ -> True
+
+completionReportText :: Command.CommandStatus -> Text
+completionReportText status =
   case status of
     Command.Finished outcome stdoutText stderrText ->
-      Text.unlines
-        ( [[i|刚才那条后台命令（#{commandId}）跑完啦：|]]
-            <> outcomeLines outcome
-            <> outputLines (stdoutText <> stderrText) )
+      let header = case outcome of
+            Left err -> [i|刚才后台查那件事出错了：#{Text.take 300 err}|]
+            Right _ -> "刚才后台查出结果了："
+          trimmed = Text.strip (stdoutText <> stderrText)
+          kept = Text.takeEnd completionReportOutputChars trimmed
+          prefix = if Text.length kept < Text.length trimmed then "…" else ""
+          outLines = [prefix <> kept | not (Text.null trimmed)]
+      in Text.unlines (header : outLines)
     Command.Running _ _ ->
-      Text.unlines
-        [ [i|刚才那条后台命令（#{commandId}）还在跑，已经超过 #{completionReportMaxSeconds} 秒了，我先不等它了。|] ]
-  where
-    outcomeLines result = case result of
-      Left err -> [ [i|结果是失败：#{Text.take 300 err}|] ]
-      Right _ -> []
-    outputLines raw =
-      let trimmed = Text.strip raw
-      in if Text.null trimmed
-           then [ "（没有输出）" ]
-           else
-             let kept = Text.takeEnd completionReportOutputChars trimmed
-                 prefix = if Text.length kept < Text.length trimmed then "…" else ""
-             in [prefix <> kept]
+      [i|后台那个操作跑超过 #{completionReportMaxSeconds} 秒还没结束，我先不等它了|]
 
 commandSnapshot :: Bool -> Text -> Text -> Int -> Int -> Text -> Text -> Text
 commandSnapshot initial commandId status stdoutOffset stderrOffset stdoutText stderrText =

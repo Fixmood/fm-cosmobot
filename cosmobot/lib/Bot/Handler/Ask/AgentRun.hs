@@ -1152,7 +1152,21 @@ agentReplyTextEvents humanlikeMode request triggers headsUpSent headsUp effortRa
           finalChunk <- lift (correctVisibleReply retryUsed openingHandled request (renderReplyText pending))
           let
               finalAnswer = appendReplyText finalChunk answer
-          yieldFinalReply (not flushed) finalChunk
+              emitTailPieces idx flushedNow curText
+                | humanlikeMode
+                    && idx < humanlikeMaxSegments - 1
+                    && Text.length curText >= (if idx == 0 then 2 else humanlikeMinPieceChars)
+                    && not (humanlikeStructured curText) =
+                    case humanlikeNextPiece curText of
+                      Just (piece, restText)
+                        | not (Text.null (Text.strip restText)) -> do
+                            yieldFinalReply (not flushedNow) piece
+                            S.yield Nothing
+                            lift (Concurrency.sleepMicroseconds (humanlikeTypingDelayUs idx piece))
+                            emitTailPieces (idx + 1) True restText
+                      _ -> yieldFinalReply (not flushedNow) curText
+                | otherwise = yieldFinalReply (not flushedNow) curText
+          emitTailPieces pieceIndex flushed finalChunk
           pure (renderReplyText finalAnswer, result)
         Right (Agent.ContentDelta chunk, rest) -> do
           let pendingText = renderReplyText (appendReplyText chunk pending)
@@ -1352,7 +1366,7 @@ humanlikeNextPiece pending =
            Just piece
              -- 「然后下 PC / 客户端」：断点落在中英文交界，等于把一个词劈开。
              -- 这种断点不用，合并到下一个安全断点。
-             | boundarySplitsToken piece rest ->
+             | boundarySplitsToken piece rest || isColonLeadIn piece rest ->
                  case firstSafeLineBreak (Text.unpack rest) of
                    Just laterIndex ->
                      let (more, tail2) = Text.splitAt laterIndex rest
@@ -1368,6 +1382,14 @@ humanlikeNextPiece pending =
 --
 -- 实测：「然后下 PC」+「客户端，用 QQ…」被切成两条，读起来是断的。
 -- 这不是长度问题，是边界处本来就不该断。
+isColonLeadIn :: Text -> Text -> Bool
+isColonLeadIn left right =
+  case Text.unsnoc (Text.stripEnd left) of
+    Just (_, ch)
+      | ch == '：' || ch == ':' ->
+          not (Text.null (Text.strip right)) && Text.length (Text.strip left) <= humanlikeMaxLineChars
+    _ -> False
+
 boundarySplitsToken :: Text -> Text -> Bool
 boundarySplitsToken left right =
   case (Text.unsnoc (Text.stripEnd left), Text.uncons (Text.stripStart right)) of

@@ -651,13 +651,14 @@ def _build_guard_hint(prompt: str, cfg: dict, last_user_text: str = "") -> str:
     hints: list[str] = []
     if is_hl and cfg.get("short_reply_bias", True):
         bump_plugin_stat("short_reply_bias")
-        hints.append("日常闲聊保持简短自然（1~2句），中间正常使用中文逗号（严禁用空格替代逗号），短句末尾不要加句号；长内容分段换行")
+        hints.append("日常闲聊保持简短自然（1~2句），中间正常使用中文逗号（严禁用空格替代逗号），短句末尾不要加句号")
+        hints.append("拟人分段铁律：禁止用“按……来看，主要是以下/这三个：”这种带冒号的汇报总起句起手，禁止把冒号结尾半句话单独放第一行；需要分条说几件事时直接按事件换行（每行说清1件事、约20~55字），像熟人QQ连发短消息一样自然聊出结论")
     if last_user_text:
         if _is_owner_speaker(last_user_text, cfg):
             hints.append("本轮说话人已通过 Fix哥（主人）硬鉴权")
-            last2 = list(RECENT_REPLIES)[-2:]
-            if any(r.lstrip().startswith(("Fix哥", "fix哥")) for r in last2):
-                hints.append("最近刚叫过Fix哥，本轮直接说正文，别用“Fix哥，”起手")
+            last3 = list(RECENT_REPLIES)[-3:]
+            if any("Fix哥" in r[:12] or "fix哥" in r[:12] for r in last3):
+                hints.append("最近几轮刚叫过Fix哥，本轮直接说正文，不要再叫Fix哥起手")
         else:
             hints.append("本轮说话人是普通群友（非Fixmood），严禁称呼对方“Fix哥”")
     if is_hl and cfg.get("motif_dedupe", True) and RECENT_REPLIES:
@@ -1164,7 +1165,7 @@ def _generate_fast_pre_ack(user_text: str, tool_name: str, tool_args: dict, is_h
     }
     action_desc = hint_map.get(tool_name, "查一下资料处理这个问题")
     args_brief = json.dumps(tool_args or {}, ensure_ascii=False)[:90]
-    style_desc = "口语化活泼接地气（不要叫对方全名除非顺口，可带轻微猫感或熟人语气，不能出现任何英文工具名/代码词）" if is_hl else "简洁自然干脆的一句助手开场白（不能出现任何英文工具名或客服套话如“正在为您”）"
+    style_desc = "口语化熟人自然接话（直接说干啥，严禁加‘喵/哈/呀/呢/哦’等刻意卖萌词，禁止暴露后台/命令/英文工具名）" if is_hl else "简洁自然干脆的一句助手开场白（不能出现任何英文工具名或客服套话如“正在为您”）"
     p_txt = (
         f"说话人：{sender_name or '群友'}\n"
         f"对方刚才说：{(user_text or '')[:120]}\n"
@@ -1184,6 +1185,8 @@ def _generate_fast_pre_ack(user_text: str, tool_name: str, tool_args: dict, is_h
     th.start()
     th.join(timeout=5.0)
     cand = (box.get("txt") or "").splitlines()[0].strip().strip("「」“”") if box.get("txt") else ""
+    if is_hl and "喵" in cand and not _has_member_style(sender_name):
+        cand = re.sub(r"喵[~～!！]*", "", cand).strip()
     if 6 <= len(cand) <= 38 and not any(bad in cand for bad in ("TOOL_CALL", "ai_draw", "image_generate", "search_web", "bili_", "douyin_", "正在为您", "Error", "⚠")):
         return cand
     return _fallback_ack_text(tool_name, is_hl)

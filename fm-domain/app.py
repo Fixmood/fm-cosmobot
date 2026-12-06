@@ -4937,7 +4937,7 @@ GROUP_NAMES_BY_ID = {
 
 
 def group_display_name(db: sqlite3.Connection, group_id: str) -> str:
-    """群号 → 群名。别名表优先（groups.display_name 常带后缀，如「梦幻打字阁&集训营」）。"""
+    """群号 → 群名。别名表优先，其次 groups.display_name，最后回退 recent_messages / message_archive。"""
     if not group_id:
         return ""
     if group_id in GROUP_NAMES_BY_ID:
@@ -4945,6 +4945,16 @@ def group_display_name(db: sqlite3.Connection, group_id: str) -> str:
     row = db.execute("SELECT display_name FROM groups WHERE group_id=?", (group_id,)).fetchone()
     if row and row[0]:
         return str(row[0])
+    for tbl in ("recent_messages", "message_archive"):
+        try:
+            r2 = db.execute(
+                f"SELECT group_name FROM {tbl} WHERE group_id=? AND COALESCE(group_name,'')<>'' ORDER BY occurred_at DESC LIMIT 1",
+                (group_id,),
+            ).fetchone()
+            if r2 and r2[0]:
+                return str(r2[0])
+        except Exception:
+            pass
     return group_id
 
 
