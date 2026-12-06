@@ -81,8 +81,20 @@ chatLogEntry recordedAt record =
     , mentions = record.message.mentions
     , mentionUsernames = record.message.mentionUsernames
     , imageUrls = record.message.imageUrls
-    , text = record.message.text
+    , text = appendFileLines record.message.text record.message.files
     }
+
+appendFileLines :: Text -> [MessageFile] -> Text
+appendFileLines base files
+  | null missing = base
+  | Text.null (Text.strip base) = Text.unlines missing
+  | otherwise = Text.stripEnd base <> "\n" <> Text.unlines missing
+  where
+    missing =
+      [ "[file: " <> file.name <> " (" <> file.ref <> ")]"
+      | file <- files
+      , not (file.ref `Text.isInfixOf` base)
+      ]
 
 sanitizeChatLogEntry :: ChatLogEntry -> ChatLogEntry
 sanitizeChatLogEntry ChatLogEntry{..} =

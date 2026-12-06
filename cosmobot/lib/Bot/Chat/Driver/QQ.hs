@@ -453,8 +453,8 @@ incomingMessages driver = do
           S.lift $ logDebug [i|Ignoring QQ event: #{postType}|]
           S.lift $ logInfo [i|Ignoring QQ event: #{postType}|]
     Just parsedMessage -> do
-      normalized <- S.lift (normalizeQQMessageFiles parsedMessage)
-      message <- S.lift (expandIncomingForwardedMessage driver normalized)
+      expanded <- S.lift (expandIncomingForwardedMessage driver parsedMessage)
+      message <- S.lift (normalizeQQMessageFiles driver expanded)
       S.lift $ logDebug [i|incoming qq message: #{show message :: String}|]
       S.lift $ logInfo [i|incoming qq message: #{incomingMessageLogLine message}|]
       S.yield message
@@ -969,7 +969,7 @@ getMessageContentQQ driver chatId messageId = do
         Nothing ->
           pure Nothing
         Just value ->
-          traverse (normalizeReferencedFiles chatId <=< appendForwardedMessages driver (referencedMessageForwardSources value)) (referencedMessageFromValue driver.config.botQQ value)
+          traverse (normalizeReferencedFiles driver chatId <=< appendForwardedMessages driver (referencedMessageForwardSources value)) (referencedMessageFromValue driver.config.botQQ value)
 
 stripQQReplyMention :: Maybe Aeson.Value -> Text -> Text
 stripQQReplyMention message fallback =
@@ -1003,9 +1003,9 @@ rawFieldValue :: Text -> Text -> Maybe Text
 rawFieldValue name fields =
   Text.stripPrefix (name <> "=") =<< find (Text.isPrefixOf (name <> "=")) (Text.splitOn "," fields)
 
-normalizeQQMessageFiles :: Media.Media :> es => IncomingMessage -> Eff es IncomingMessage
-normalizeQQMessageFiles message = do
-  files <- traverse (normalizeQQFile message.chatId) message.files
+normalizeQQMessageFiles :: (IOE :> es, KatipE :> es, Timeout :> es, Concurrent :> es, Media.Media :> es) => QQDriver -> IncomingMessage -> Eff es IncomingMessage
+normalizeQQMessageFiles driver message = do
+  files <- traverse (normalizeQQFile driver message.chatId) message.files
   pure IncomingMessage
     { eventKind = message.eventKind
     , platform = message.platform
@@ -1054,9 +1054,9 @@ incomingForwardSources raw =
   where
     messageField = Aeson.withObject "QQ incoming message" (Aeson..:? "message")
 
-normalizeReferencedFiles :: Media.Media :> es => Maybe Integer -> ReferencedMessage -> Eff es ReferencedMessage
-normalizeReferencedFiles chatId message = do
-  files <- traverse (normalizeQQFile chatId) message.files
+normalizeReferencedFiles :: (IOE :> es, KatipE :> es, Timeout :> es, Concurrent :> es, Media.Media :> es) => QQDriver -> Maybe Integer -> ReferencedMessage -> Eff es ReferencedMessage
+normalizeReferencedFiles driver chatId message = do
+  files <- traverse (normalizeQQFile driver chatId) message.files
   pure ReferencedMessage
     { messageId = message.messageId
     , senderDisplayName = message.senderDisplayName
@@ -1067,12 +1067,34 @@ normalizeReferencedFiles chatId message = do
     , files
     }
 
-normalizeQQFile :: Media.Media :> es => Maybe Integer -> MessageFile -> Eff es MessageFile
-normalizeQQFile chatId file =
+normalizeQQFile
+  :: (IOE :> es, KatipE :> es, Timeout :> es, Concurrent :> es, Media.Media :> es)
+  => QQDriver
+  -> Maybe Integer
+  -> MessageFile
+  -> Eff es MessageFile
+normalizeQQFile driver chatId file =
   case (chatId, Text.stripPrefix qqFileRefPrefix file.ref) of
     (Just groupId, Just fileId) -> do
       cached <- Media.platformMediaRef "qq" (show groupId) fileId
-      pure MessageFile{name = file.name, ref = fromMaybe file.ref cached}
+      case cached of
+        Just ref ->
+          pure MessageFile{name = file.name, ref}
+        Nothing -> do
+          -- 合并转发或直接引用群文件时若只有 file_id 缺直链，直接向 OneBot 补拉群文件 URL 并缓存。
+          response <- sendAction driver (Aeson.object
+            [ "action" Aeson..= Aeson.String "get_group_file_url"
+            , "params" Aeson..= Aeson.object
+                [ "group_id" Aeson..= groupId
+                , "file_id" Aeson..= fileId
+                ]
+            ])
+          case response.data_ >>= groupFileUrl of
+            Just url -> do
+              normRef <- Media.normalizeMediaRef url
+              pure MessageFile{name = file.name, ref = normRef}
+            Nothing ->
+              pure file
     _ ->
       pure file
 

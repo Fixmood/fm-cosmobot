@@ -626,7 +626,7 @@ startDrawThread label cfg threads message prompt = do
   rememberThreadTranscript threads (threadMessageKey message <$> responseId) (appendAssistant answer transcript)
 
 fetchReferencedMessage
-  :: (Chat.Chat :> es, ChatLog.ChatLog :> es, KatipE :> es)
+  :: (Chat.Chat :> es, ChatLog.ChatLog :> es, Media.Media :> es, KatipE :> es)
   => IncomingMessage
   -> Eff es (Maybe ReferencedMessage)
 fetchReferencedMessage message =
@@ -636,10 +636,23 @@ fetchReferencedMessage message =
     Just messageId ->
       ChatLog.lookupMessage message messageId >>= \case
         Just entry -> do
-          logDebug [i|referenced message resolved from chat log: message=#{messageIdText messageId}|]
-          pure (Just (chatLogEntryReferencedMessage entry))
+          let refMsg = chatLogEntryReferencedMessage entry
+          if null refMsg.files && needsFileBackfill entry
+            then do
+              logDebug [i|referenced message missing files in chat log; fetching from platform: message=#{messageIdText messageId}|]
+              Chat.getMessageContent message messageId >>= \case
+                Just platformRef -> Just <$> Media.normalizeReferencedMessage platformRef
+                Nothing -> pure (Just refMsg)
+            else do
+              logDebug [i|referenced message resolved from chat log: message=#{messageIdText messageId}|]
+              pure (Just refMsg)
         Nothing ->
-          Chat.getMessageContent message messageId
+          Chat.getMessageContent message messageId >>= traverse Media.normalizeReferencedMessage
+
+needsFileBackfill :: ChatLog.ChatLogEntry -> Bool
+needsFileBackfill entry =
+  "[file:" `Text.isInfixOf` entry.text
+    || (Text.null (Text.strip entry.text) && null entry.imageUrls)
 
 chatLogEntryReferencedMessage :: ChatLog.ChatLogEntry -> ReferencedMessage
 chatLogEntryReferencedMessage entry =
@@ -650,8 +663,22 @@ chatLogEntryReferencedMessage entry =
     , senderIsBot = entry.isBot
     , text = entry.text
     , imageUrls = entry.imageUrls
-    , files = []
+    , files = extractLoggedFiles entry.text
     }
+
+extractLoggedFiles :: Text -> [MessageFile]
+extractLoggedFiles =
+  mapMaybe parseLoggedFileLine . Text.lines
+  where
+    parseLoggedFileLine line = do
+      afterPrefix <- Text.stripPrefix "[file: " (Text.strip line)
+      body <- Text.stripSuffix ")]" afterPrefix
+      let (namePart, refWithSep) = Text.breakOnEnd " (" body
+      guard (not (Text.null namePart))
+      let name = Text.strip (Text.dropEnd 2 namePart)
+          ref = Text.strip refWithSep
+      guard (not (Text.null name) && not (Text.null ref))
+      pure MessageFile{name, ref}
 
 startThreadFromReply
   :: HandlerEffects es
@@ -777,11 +804,19 @@ referencedImageLines referenced =
   , not (null imageUrls)
   ]
 
+fileUsageHintLine :: [MessageFile] -> [Text]
+fileUsageHintLine files
+  | null files = []
+  | otherwise =
+      ["（附件已缓存：小文本可用 media_text(media_id) 读取；大文件或需跑代码/重排计算请直接用 sandbox(op=\"create\") + media_to_file(media_id, path) 导入沙箱执行 Python）"]
+
 referencedFileLines :: ReferencedMessage -> [Text]
 referencedFileLines referenced =
   [ "被回复文件：" <> renderMessageFile file
-  | file <- ordNubOn (.ref) referenced.files
-  ]
+  | file <- uniqueFiles
+  ] <> fileUsageHintLine uniqueFiles
+  where
+    uniqueFiles = ordNubOn (.ref) referenced.files
 
 referencedFiles :: Maybe ReferencedMessage -> [MessageFile]
 referencedFiles =
@@ -792,8 +827,10 @@ promptWithCurrentFiles prompt files =
   Text.intercalate "\n" $
     filter (not . Text.null)
       [ Text.strip prompt
-      , Text.unlines ["附件：" <> renderMessageFile file | file <- ordNubOn (.ref) files]
+      , Text.unlines (["附件：" <> renderMessageFile file | file <- uniqueFiles] <> fileUsageHintLine uniqueFiles)
       ]
+  where
+    uniqueFiles = ordNubOn (.ref) files
 
 renderMessageFile :: MessageFile -> Text
 renderMessageFile file =
