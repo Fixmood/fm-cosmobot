@@ -2745,10 +2745,10 @@ export function WorldPage() {
                 </div>
               )}
               {!!presets.length && (
-                <div className='flex flex-wrap gap-1.5 pt-1'>
-                  {presets.slice(0, 8).map((p) => (
+                <div className='flex items-center gap-1.5 overflow-x-auto pt-1 pb-0.5'>
+                  {presets.map((p) => (
                     <button key={p.name} type='button' disabled={busy} onClick={() => goTarget(p.name, p.lat, p.lon)}
-                      className='rounded-full border bg-muted/40 px-2.5 py-0.5 text-[11px] hover:bg-muted transition-colors'>
+                      className='shrink-0 rounded-full border bg-muted/40 px-2.5 py-0.5 text-[11px] hover:bg-primary/10 hover:text-primary hover:border-primary/30 transition-colors'>
                       {p.name}
                     </button>
                   ))}
@@ -2759,7 +2759,7 @@ export function WorldPage() {
             <CardContent className='p-0'>
               <div
                 ref={mapRef}
-                className='relative h-[460px] w-full select-none overflow-hidden bg-slate-100 cursor-grab active:cursor-grabbing border-t'
+                className='relative h-[520px] w-full select-none overflow-hidden bg-slate-100 cursor-grab active:cursor-grabbing border-t'
                 onWheel={(e) => {
                   e.preventDefault()
                   const delta = e.deltaY < 0 ? 1 : -1
@@ -2820,10 +2820,14 @@ export function WorldPage() {
                 </svg>
 
                 {fmPos && (
-                  <div className='pointer-events-none absolute -translate-x-1/2 -translate-y-[145%] rounded-md bg-zinc-900/85 px-2 py-0.5 text-[11px] font-medium text-white shadow'
-                    style={{ left: fmPos.x, top: fmPos.y }}>
-                    FM 在这
-                  </div>
+                  <>
+                    <div className='pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 size-8 rounded-full bg-rose-500/30 animate-ping'
+                      style={{ left: fmPos.x, top: fmPos.y }} />
+                    <div className='pointer-events-none absolute -translate-x-1/2 -translate-y-[150%] rounded-full border border-white/25 bg-zinc-900/85 px-2.5 py-0.5 text-[11px] font-medium text-white shadow-md backdrop-blur-xs'
+                      style={{ left: fmPos.x, top: fmPos.y }}>
+                      FM 在这
+                    </div>
+                  </>
                 )}
 
                 {picked && (
@@ -2849,9 +2853,10 @@ export function WorldPage() {
                   </Button>
                 </div>
 
-                <div className='pointer-events-none absolute top-3 left-3 rounded-lg bg-zinc-900/75 px-3 py-1.5 text-[11px] text-white backdrop-blur-xs'>
-                  {st.target_name ? `前往「${st.target_name}」· 剩余 ${Math.round(Number(st.remaining_m || 0))} 米` : '自由漫步中'}
-                  {' · '}累计已走 {(Number(st.total_walked_m || 0) / 1000).toFixed(2)} km
+                <div className='pointer-events-none absolute top-3 left-3 flex items-center gap-2 rounded-full border bg-background/85 px-3 py-1 text-[11px] text-foreground shadow-sm backdrop-blur-md'>
+                  <span className='size-2 rounded-full bg-emerald-500' />
+                  <span className='font-medium'>{st.target_name ? `前往「${st.target_name}」· 剩 ${Math.round(Number(st.remaining_m || 0))}m` : '自由漫步中'}</span>
+                  <span className='text-muted-foreground font-mono'>{(Number(st.total_walked_m || 0) / 1000).toFixed(2)} km</span>
                 </div>
               </div>
             </CardContent>
@@ -2900,18 +2905,24 @@ export function WorldPage() {
               <CardTitle className='text-sm'>漫步手账（最近 {diary.length} 条）</CardTitle>
               <CardDescription className='text-xs'>支持鼠标滚轮缩放，点击手账可回看当时足迹位置</CardDescription>
             </CardHeader>
-            <CardContent className='max-h-[380px] overflow-y-auto space-y-2 pr-1'>
-              {diary.length ? diary.map((item: any) => (
-                <div key={item.id}
-                  onClick={() => { if (item.lat && item.lon) { setFollowFm(false); setViewCenter({ lat: Number(item.lat), lon: Number(item.lon) }); setZoom(16) } }}
-                  className='rounded-lg border bg-muted/20 p-2.5 text-xs space-y-1 cursor-pointer hover:bg-muted/40 transition-colors'>
-                  <div className='flex items-center justify-between text-[11px] text-muted-foreground'>
-                    <span>{item.city || '旅途中'} · {item.road || item.place || ''}</span>
-                    <span className='font-mono'>{item.time_str}</span>
+            <CardContent className='max-h-[420px] overflow-y-auto space-y-2 pr-1'>
+              {diary.length ? diary.map((item: any) => {
+                const modeTxt = item.mode === 'drive' ? '兜风' : (item.mode === 'cycle' ? '单车' : '散步')
+                return (
+                  <div key={item.id}
+                    onClick={() => { if (item.lat && item.lon) { setFollowFm(false); setViewCenter({ lat: Number(item.lat), lon: Number(item.lon) }); setZoom(16) } }}
+                    className='rounded-lg border bg-muted/20 p-2.5 text-xs space-y-1.5 cursor-pointer hover:bg-muted/40 transition-colors'>
+                    <div className='flex items-center justify-between gap-2 text-[11px] text-muted-foreground'>
+                      <div className='flex items-center gap-1.5 min-w-0'>
+                        <span className='shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary'>{modeTxt}</span>
+                        <span className='truncate'>{item.city || '旅途中'} · {item.road || item.place || ''}</span>
+                      </div>
+                      <span className='shrink-0 font-mono text-[10px]'>{item.time_str}</span>
+                    </div>
+                    <p className='leading-relaxed text-foreground'>{item.note}</p>
                   </div>
-                  <p className='leading-relaxed text-foreground'>{item.note}</p>
-                </div>
-              )) : <Empty>FM 正在迈出第一步…</Empty>}
+                )
+              }) : <Empty>FM 正在迈出第一步…</Empty>}
             </CardContent>
           </Card>
         </div>

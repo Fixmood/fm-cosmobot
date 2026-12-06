@@ -1154,7 +1154,7 @@ def _generate_fast_pre_ack(user_text: str, tool_name: str, tool_args: dict, is_h
         "bili_hot": "刷一下 B 站当前热门榜",
         "bili_search": "去 B 站搜一下这个视频看字幕和评论",
         "bili_inspect": "点开 B 站视频看内容和弹幕热评",
-        "world_where": "看一眼自己此刻在真实地球哪条街并拍定位图",
+        "world_where": "看一下自己此刻在真实地球哪条街，同时拍张街头打卡照发定位图",
         "world_go": "在真实地球地图上动身前往对方指定的地方",
         "search_web": "联网查一下最新资料",
         "fetch_url": "打开这个网页链接看看内容",
@@ -1425,7 +1425,7 @@ def _load_image_providers_from_toml() -> dict[str, dict]:
     return providers
 
 
-def _exec_ai_draw(prompt: str, provider: str = "codex", size: str = "1024x1024") -> tuple[str, str | None, str | None]:
+def _exec_ai_draw(prompt: str, provider: str = "codex", size: str = "1024x1024", fast_fail: bool = False) -> tuple[str, str | None, str | None]:
     pr = (prompt or "").strip()
     if not pr:
         return "[AI_DRAW_ERR] 缺少画面描述 prompt", None, None
@@ -1458,7 +1458,7 @@ def _exec_ai_draw(prompt: str, provider: str = "codex", size: str = "1024x1024")
         base = str(pcfg["base_url"]).rstrip("/")
         api_key = str(pcfg.get("api_key") or "")
         model = str(pcfg["model"])
-        timeout_s = min(190.0, float(pcfg.get("timeout") or 120))
+        timeout_s = min((34.0 if p_name == "Codex" else 65.0) if fast_fail else 190.0, float(pcfg.get("timeout") or 120))
         payload: dict[str, object] = {
             "model": model,
             "prompt": pr,
@@ -1485,7 +1485,7 @@ def _exec_ai_draw(prompt: str, provider: str = "codex", size: str = "1024x1024")
         )
         try:
             data = None
-            for attempt in range(2 if p_name == "Codex" else 1):
+            for attempt in range(1 if fast_fail else (2 if p_name == "Codex" else 1)):
                 try:
                     with opener.open(req, timeout=timeout_s) as resp:
                         data = json.loads(resp.read().decode("utf-8"))
@@ -1521,6 +1521,41 @@ def _exec_ai_draw(prompt: str, provider: str = "codex", size: str = "1024x1024")
         except Exception as exc:
             errs.append(f"{p_name}: {type(exc).__name__}: {exc}")
     return f"[AI_DRAW_ERR] 生图失败（{' ; '.join(errs)[:240]}）", None, None
+
+
+_WORLD_SELFIE_LOCK = threading.Lock()
+_WORLD_SELFIE_CACHE: dict[str, tuple[float, str]] = {}
+_WORLD_CODEX_SKIP_UNTIL = 0.0
+
+
+def _draw_world_selfie_cached(loc_desc: str, wiki_title: str = "", mode_str: str = "walk", lat: str = "", lon: str = "") -> str:
+    # Use Codex (with auto fallback to BCF/WeiLai and 10-min cooldown if Codex 502s) for world_where street travel selfie.
+    global _WORLD_CODEX_SKIP_UNTIL
+    key = f"{loc_desc[:40]}|{str(lat)[:6]}|{str(lon)[:7]}"
+    now = time.time()
+    with _WORLD_SELFIE_LOCK:
+        cached = _WORLD_SELFIE_CACHE.get(key)
+        if cached and (now - cached[0]) < 300.0 and cached[1]:
+            return cached[1]
+        pref_prov = "bcf" if now < _WORLD_CODEX_SKIP_UNTIL else "codex"
+    mode_en = {"walk": "strolling along the street", "cycle": "riding a bicycle", "drive": "out sightseeing by car"}.get(mode_str, "exploring the street")
+    bg_hint = f"with {wiki_title} neighborhood atmosphere in the soft background, " if wiki_title else ""
+    prompt = (
+        f"Candid realistic lifestyle travel selfie of a lively young Chinese girl in her early 20s wearing a stylish dark baseball cap and casual autumn jacket, "
+        f"taking a spontaneous street selfie in {loc_desc or 'a lively city street'}, {mode_en}, {bg_hint}"
+        f"natural daylight, smiling naturally at camera, genuine smartphone travel photo aesthetic, sharp face focus, no text, no watermark"
+    )
+    _txt, img_url, prov_used = _exec_ai_draw(prompt, provider=pref_prov, size="1024x1024", fast_fail=True)
+    if pref_prov == "codex" and (not prov_used or not prov_used.startswith("Codex")):
+        with _WORLD_SELFIE_LOCK:
+            _WORLD_CODEX_SKIP_UNTIL = time.time() + 600.0
+    if img_url:
+        with _WORLD_SELFIE_LOCK:
+            if len(_WORLD_SELFIE_CACHE) > 20:
+                _WORLD_SELFIE_CACHE.clear()
+            _WORLD_SELFIE_CACHE[key] = (time.time(), img_url)
+        return img_url
+    return ""
 
 
 def _exec_virtual_tool(name: str, args: dict, allow_fix: bool) -> tuple[str, list[dict]]:
@@ -3853,6 +3888,23 @@ class Handler(BaseHTTPRequestHandler):
                     world_meta["ts"] = int(time.time())
                     if "wiki_img?idx=0" in (vt_text or ""):
                         world_meta["has_photo"] = True
+                    if vtc[0] == "world_where":
+                        m_loc = re.search(r"当前所在：([^\n]+)", vt_text or "")
+                        m_geo = re.search(r"经纬度：([0-9.-]+),\s*([0-9.-]+)\s*\|\s*状态：([a-zA-Z]+)", vt_text or "")
+                        m_wiki = re.search(r"附近地标：([^\n(]+)", vt_text or "")
+                        loc_d = (m_loc.group(1).strip() if m_loc else "街头")
+                        w_title = (m_wiki.group(1).strip() if m_wiki else "")
+                        m_lat, m_lon, m_mode = (m_geo.group(1), m_geo.group(2), m_geo.group(3)) if m_geo else ("", "", "walk")
+                        def _run_selfie(_loc=loc_d, _wt=w_title, _md=m_mode, _la=m_lat, _lo=m_lon, _wm=world_meta):
+                            try:
+                                u = _draw_world_selfie_cached(_loc, _wt, _md, _la, _lo)
+                                if u:
+                                    _wm["selfie_url"] = u
+                            except Exception as exc:
+                                print(f"[world-selfie] skipped: {exc}", flush=True)
+                        sth = threading.Thread(target=_run_selfie, daemon=True)
+                        sth.start()
+                        world_meta["selfie_thread"] = sth
                 follow_text = (
                     f"{prompt_text}\n\n[VIRTUAL_TOOL_RESULT {vtc[0]}]\n{vt_text}\n"
                     + (f"\n[已发过干活预告] 你刚才已经在群里先口头预告过一句「{pre_ack_state['sent_text']}」（已保留），接下来正片直接给结果/实拍或自然接续，绝对不要再重复说我这就去查或久等了！\n" if pre_ack_state.get("sent_text") else "")
@@ -3948,13 +4000,20 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     tuned = "今天赞已经点满上限或暂时点不上啦"
             wmeta = _world_ctx_holder.get("meta")
-            if isinstance(wmeta, dict) and wmeta.get("called") and "[image]" not in tuned:
-                u_q = body_clean or last_user_text or ""
-                if re.search(r"(图|照|景|在哪|哪里|位置|截图|实景|长啥样|看看|发个)", u_q):
-                    extra_imgs = []
-                    if wmeta.get("has_photo") and re.search(r"(照|实景|风景|景点|长啥样)", u_q):
-                        extra_imgs.append(f"[image] http://172.20.0.1:18791/wiki_img?idx=0&t={wmeta['ts']}")
-                    extra_imgs.append(f"[image] http://172.20.0.1:18791/snapshot.png?t={wmeta['ts']}")
+            if isinstance(wmeta, dict) and wmeta.get("called"):
+                sth = wmeta.get("selfie_thread")
+                if sth is not None and sth.is_alive():
+                    sth.join(timeout=70.0)
+                extra_imgs = []
+                selfie_u = str(wmeta.get("selfie_url") or "")
+                snap_u = f"http://172.20.0.1:18791/snapshot.png?t={wmeta['ts']}"
+                if selfie_u and selfie_u not in tuned:
+                    extra_imgs.append(f"[image] {selfie_u}")
+                elif not selfie_u and wmeta.get("has_photo") and "wiki_img?idx=0" not in tuned:
+                    extra_imgs.append(f"[image] http://172.20.0.1:18791/wiki_img?idx=0&t={wmeta['ts']}")
+                if "snapshot.png" not in tuned:
+                    extra_imgs.append(f"[image] {snap_u}")
+                if extra_imgs:
                     tuned = (tuned.rstrip() + "\n" + "\n".join(extra_imgs)).strip()
             RECENT_REPLIES.append(tuned)
             _save_douyin_comment_async(dy_rids, tuned)

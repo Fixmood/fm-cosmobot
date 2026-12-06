@@ -24,6 +24,7 @@ from PIL import Image, ImageDraw, ImageFont
 HOST = os.environ.get("FM_WORLD_HOST", "172.20.0.1")
 PORT = int(os.environ.get("FM_WORLD_PORT", "18791"))
 PROXY_URL = os.environ.get("FM_WORLD_PROXY", "http://172.20.0.1:7890")
+AGY_BRIDGE_URL = os.environ.get("FM_AGY_BRIDGE_URL", "http://172.20.0.1:18788/v1/chat/completions")
 
 BASE_DIR = Path("/opt/fm-world-bridge")
 TILES_DIR = BASE_DIR / "tiles"
@@ -48,8 +49,12 @@ PRESET_SPOTS = [
     {"name": "上海外滩万国建筑博览", "lat": 31.2397, "lon": 121.4906},
     {"name": "杭州西湖断桥", "lat": 30.2591, "lon": 120.1510},
     {"name": "成都宽窄巷子", "lat": 30.6634, "lon": 104.0537},
+    {"name": "苏州平江路历史街区", "lat": 31.3149, "lon": 120.6341},
+    {"name": "大理洱海龙龛码头", "lat": 25.7069, "lon": 100.1753},
+    {"name": "香港维多利亚港", "lat": 22.2932, "lon": 114.1726},
     {"name": "东京秋叶原电器街", "lat": 35.6984, "lon": 139.7731},
     {"name": "京都清水寺参道", "lat": 34.9949, "lon": 135.7850},
+    {"name": "巴黎塞纳河左岸", "lat": 48.8548, "lon": 2.3455},
 ]
 
 _DEFAULT_CONFIG = {
@@ -330,12 +335,22 @@ def fetch_nearby_wiki(lat: float, lon: float) -> list[dict]:
     # 若存在非行政区划地标，彻底过滤掉枯燥行政区划条目
     non_boring = [item for _, item in candidates if not item.get("boring")]
     picked = non_boring if non_boring else [item for _, item in candidates]
-    # 去重标题
+    # 按标题 + 空间坐标(<180m)去重，同一地标保留优先级更高的一条（中文优先）
     out: list[dict] = []
     seen: set[str] = set()
     for item in picked:
         t = item["title"]
         if t in seen:
+            continue
+        ilat, ilon = item.get("lat"), item.get("lon")
+        too_close = False
+        if ilat is not None and ilon is not None:
+            for prev in out:
+                if prev.get("lat") is not None and prev.get("lon") is not None:
+                    if _haversine_m(float(ilat), float(ilon), float(prev["lat"]), float(prev["lon"])) < 180.0:
+                        too_close = True
+                        break
+        if too_close:
             continue
         seen.add(t)
         out.append({k: v for k, v in item.items() if k != "boring"})
@@ -415,11 +430,14 @@ def _get_tile(x: int, y: int, z: int, style: str = "osm") -> Image.Image:
     else:
         url = f"https://tile.openstreetmap.org/{z}/{x}/{y}.png"
         use_p = True
+    if style == "amap":
+        tn = float(1 << z)
+        tlon = (x + 0.5) / tn * 360.0 - 180.0
+        tlat = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * (y + 0.5) / tn))))
+        if _out_of_china(tlat, tlon):
+            return _get_tile(x, y, z, style="osm")
     try:
         raw = _http_get(url, timeout=6.0, use_proxy=use_p)
-        if style == "amap" and len(raw) < 900:
-            # 高德境外纯色占位瓦片体积极小，自动切到 OSM 清晰图
-            return _get_tile(x, y, z, style="osm")
         img = Image.open(io.BytesIO(raw)).convert("RGB")
         cache_f.write_bytes(raw)
         return img
@@ -493,7 +511,7 @@ def render_map_snapshot(st: dict, style: str = "osm", save_runtime: bool = True)
 
     font_b = _find_font(16)
     font_s = _find_font(13)
-    draw.rectangle((12, 12, w - 12, 68), fill=(17, 24, 39, 205), outline=(255, 255, 255, 45), width=1)
+    draw.rounded_rectangle((12, 12, w - 12, 70), radius=12, fill=(15, 23, 42, 212), outline=(255, 255, 255, 55), width=1)
     loc_line = " · ".join(x for x in (st.get("city"), st.get("road") or st.get("place")) if x) or f"{lat:.4f}, {lon:.4f}"
     mode_map = {"walk": "步行漫游", "cycle": "单车骑行", "drive": "观光兜风"}
     mode_lbl = mode_map.get(str(st.get("mode") or "walk"), "漫游中")
@@ -651,48 +669,93 @@ def _plan_route_to(st: dict, dest_name: str, dlat: float, dlon: float, mode: str
 
 def _pick_next_wander_target(st: dict) -> None:
     cur_lat, cur_lon = float(st["lat"]), float(st["lon"])
+    recent = _load_diary()[:6]
+    recent_titles = {str(d.get("wiki_title") or "") for d in recent if d.get("wiki_title")}
+    recent_roads = {str(d.get("road") or "") for d in recent if d.get("road")}
+    same_city_streak = sum(1 for d in recent[:5] if d.get("city") and d.get("city") == st.get("city"))
     wikis = st.get("nearby_wiki") or fetch_nearby_wiki(cur_lat, cur_lon)
-    # 优先选周边还没走到过的带坐标真实地标（180m ~ 3000m），否则附近街区散步，30% 跨城
+    # 优先选周边还没去过的新真实地标（250m ~ 4500m）
     geo_wikis = [
         w for w in wikis
-        if w.get("lat") and w.get("lon") and 180 <= _haversine_m(cur_lat, cur_lon, float(w["lat"]), float(w["lon"])) <= 3200
+        if w.get("lat") and w.get("lon")
+        and w.get("title") not in recent_titles
+        and 250 <= _haversine_m(cur_lat, cur_lon, float(w["lat"]), float(w["lon"])) <= 4500
     ]
+    jump_prob = 0.42 if same_city_streak >= 4 else 0.22
     if geo_wikis and random.random() < 0.45:
         w0 = random.choice(geo_wikis)
         _plan_route_to(st, w0["title"], float(w0["lat"]), float(w0["lon"]), mode=_load_cfg().get("mode", "walk"))
-    elif random.random() < 0.72:
+    elif random.random() > jump_prob:
         ang = random.uniform(0, 2 * math.pi)
-        dist_deg = random.uniform(0.007, 0.015)
+        dist_deg = random.uniform(0.012, 0.028)
         dlat = cur_lat + dist_deg * math.cos(ang)
         dlon = cur_lon + dist_deg * math.sin(ang)
         rev = reverse_geocode(dlat, dlon)
         name = rev.get("poi") or rev.get("road") or f"{st.get('city', '')}街区"
+        if name in recent_roads:
+            name = f"{st.get('city', '')}沿街探索"
         _plan_route_to(st, name, dlat, dlon, mode=_load_cfg().get("mode", "walk"))
     else:
-        others = [s for s in PRESET_SPOTS if _haversine_m(cur_lat, cur_lon, s["lat"], s["lon"]) > 300]
+        others = [s for s in PRESET_SPOTS if _haversine_m(cur_lat, cur_lon, s["lat"], s["lon"]) > 3000]
         pick = random.choice(others or PRESET_SPOTS)
         _plan_route_to(st, pick["name"], pick["lat"], pick["lon"], mode=_load_cfg().get("mode", "walk"))
 
 
 def _format_arrival_note(st: dict, arrived: bool) -> tuple[str, dict]:
+    recent = _load_diary()[:6]
+    used_wikis = {str(d.get("wiki_title") or "") for d in recent if d.get("wiki_title")}
     wiki_list = st.get("nearby_wiki") or []
-    # 优先取有实景图的非纯地名地标
-    wiki0 = next((w for w in wiki_list if w.get("thumb")), wiki_list[0] if wiki_list else {})
+    fresh_wikis = [w for w in wiki_list if w.get("title") not in used_wikis]
+    wiki0 = next((w for w in fresh_wikis if w.get("thumb")), fresh_wikis[0] if fresh_wikis else {})
     loc_str = " · ".join(x for x in (st.get("city"), st.get("road") or st.get("place")) if x)
     tgt = str(st.get("target_name") or "").strip()
+    mode_lbl = {"walk": "散步", "cycle": "骑单车", "drive": "开车兜风"}.get(str(st.get("mode") or "walk"), "闲逛")
+    wiki_hint = f"周边新地标：{wiki0.get('title')}（{str(wiki0.get('summary') or '')[:55]}）" if wiki0.get("title") else "附近以日常街巷居民区为主"
+    avoid_str = "、".join(list(used_wikis)[:4]) if used_wikis else "无"
+    prev_notes = " | ".join(str(d.get("note") or "")[:36] for d in recent[:2])
+    try:
+        payload = {
+            "model": "gemini-4-hydrogen-low",
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "你是 FM，正在真实地球街道漫游。请用第一人称写 1 句自然有画面感的旅行手账随笔（22~50字）："
+                        "像朋友在朋友圈发的轻快见闻、风物或微吐槽，绝不照抄维基百科腔调，"
+                        "禁止用“溜达到了……顺路看了眼……”这种机械模板，不要 Markdown 或引号。"
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        f"状态：{mode_lbl} | 当前地点：{loc_str} | 目标：{tgt or '随便逛'}（{'刚抵达' if arrived else '在路上'}）\n"
+                        f"{wiki_hint}\n避开最近提过的词：{avoid_str}\n最近两篇避免雷同：{prev_notes}"
+                    ),
+                },
+            ],
+        }
+        req = urllib.request.Request(
+            AGY_BRIDGE_URL,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=14.0) as resp:
+            d = json.loads(resp.read().decode("utf-8"))
+        ai_txt = str((((d.get("choices") or [{}])[0].get("message") or {}).get("content")) or "").strip()
+        ai_txt = re.sub(r"\s+", " ", ai_txt).strip(" \"\'“”")[:110]
+        if len(ai_txt) >= 10:
+            return ai_txt, wiki0
+    except Exception as exc:
+        print(f"[world-diary-ai] fallback: {exc}", flush=True)
+
+    # 兜底清爽短句（不复读 Wiki 长百科）
     if arrived and tgt:
-        note = f"溜达到了「{tgt}」附近（{loc_str}）"
+        note = f"{mode_lbl}走到{tgt}这边啦（{loc_str}），换个方向继续转转～"
     else:
-        note = f"正在 {loc_str} 一带闲逛"
+        note = f"沿着{st.get('road') or st.get('place') or loc_str}慢慢{mode_lbl}中"
     if wiki0.get("title") and wiki0.get("title") != tgt:
-        summary = str(wiki0.get("summary") or "").strip()
-        short_desc = summary.split("。")[0][:55]
-        if short_desc and wiki0["title"] not in short_desc:
-            note += f"，顺路看了眼「{wiki0['title']}」（{short_desc}）"
-        elif short_desc:
-            note += f"，路过「{wiki0['title']}」（{short_desc}）"
-        else:
-            note += f"，路过「{wiki0['title']}」"
+        note += f"，正好经过{wiki0['title']}附近。"
     return note, wiki0
 
 
@@ -772,6 +835,8 @@ def _step_once(reason: str = "tick") -> dict:
                     "wiki_title": wiki0.get("title", ""),
                     "wiki_img": wiki0.get("thumb", ""),
                     "note": note,
+                    "mode": st.get("mode", cfg.get("mode", "walk")),
+                    "walked_m": round(walked_now, 1),
                     "source": reason,
                 })
                 if wrote:
