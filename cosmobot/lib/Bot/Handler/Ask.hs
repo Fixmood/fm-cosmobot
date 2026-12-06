@@ -35,7 +35,8 @@ import qualified Bot.Effect.Typst as Typst
 import Bot.Core.Route
 import Bot.Handler.Ask.Config
 import Bot.Handler.Ask.AgentRun (askSystemPrompt, isChatComicRequest, runAskAgentThread)
-import Bot.Handler.Ask.Coalesce (coalesceKey, enqueueCoalesced, mergeWindowMessages)
+import Bot.Handler.Ask.Coalesce (coalesceKey, enqueueCoalesced, enqueueCoalescedDebounced, mergeWindowMessages)
+import qualified Bot.Handler.Humanlike as Humanlike
 import Bot.Core.Message
 import Bot.Prelude
 import Bot.Storage.Thread
@@ -285,15 +286,24 @@ conversationRoute toolCfg tools cfg threads =
       Ignore -> pure Skip
       Steer steer -> steerAction policy steer
       _ -> do
-        let bypassMerge =
-              cfg.mergeSkipMentions
-                && (message.digest.mentionsBot || isJust message.replyToMessageId)
-            windowMs = max 0 cfg.mergeWindowMs
+        hlLooked <- timeout 300000 (Humanlike.humanlikeScopeState message)
+        let isHumanlike = maybe False (.enabled) hlLooked
+            bypassMerge =
+              if isHumanlike
+                then not (null message.files)
+                else cfg.mergeSkipMentions && (message.digest.mentionsBot || isJust message.replyToMessageId)
+            windowMs =
+              if isHumanlike
+                then max 1800 cfg.mergeWindowMs
+                else max 0 cfg.mergeWindowMs
         if windowMs <= 0 || bypassMerge
           then pure (StopWith (executeAction policy action))
           else do
-            enqueueCoalesced
-              windowMs
+            let runEnqueue =
+                  if isHumanlike
+                    then enqueueCoalescedDebounced windowMs 4200
+                    else enqueueCoalesced windowMs
+            runEnqueue
               (max 1 cfg.mergeMaxMessages)
               (coalesceKey message)
               message

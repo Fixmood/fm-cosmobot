@@ -645,6 +645,64 @@ def _is_malformed_member_style_call(tname: str, args: dict) -> bool:
     return bool(_MALFORMED_STYLE_RE.search(blob))
 
 
+_LIVING_STATE_CACHE: dict = {"ts": 0.0, "text": ""}
+
+
+def _read_living_state_hint() -> str:
+    """读取当下足迹与最近刷到的 B站 动态作为拟人态隐性生活背景（仅耗时 <1ms，30s 缓存）。"""
+    now = time.time()
+    if now - float(_LIVING_STATE_CACHE.get("ts") or 0.0) < 30.0:
+        return str(_LIVING_STATE_CACHE.get("text") or "")
+    parts: list[str] = []
+    # 北京时间时段感
+    bj_h = time.gmtime(now + 8 * 3600).tm_hour
+    if 0 <= bj_h < 6:
+        parts.append("此刻凌晨夜深，有点犯困慵懒")
+    elif 12 <= bj_h < 14:
+        parts.append("午间时段，刚歇着有点懒洋洋的")
+    elif 14 <= bj_h < 18:
+        parts.append("下午闲逛时段")
+    elif 22 <= bj_h <= 23:
+        parts.append("晚上快熬夜了，语气松弛点")
+
+    # 世界足迹实时坐标
+    try:
+        st_p = Path("/opt/fm-world-bridge/state.json")
+        if st_p.is_file():
+            st = json.loads(st_p.read_text(encoding="utf-8", errors="ignore"))
+            city = str(st.get("city") or "").strip()
+            road = str(st.get("road") or st.get("place") or "").strip()
+            tgt = str(st.get("target_name") or "").strip()
+            mode_map = {"walk": "散步", "bike": "骑车", "drive": "兜风"}
+            mname = mode_map.get(str(st.get("mode") or ""), "溜达")
+            loc = "".join(x for x in (city, road) if x)
+            if loc:
+                parts.append(f"目前正自己在「{loc}」附近{mname}" + (f"（奔着{tgt}去）" if tgt else ""))
+    except Exception:
+        pass
+
+    # 最近 8 小时内刚刷到的 B站吐槽
+    try:
+        act_p = Path("/opt/fm-bili-bridge/history/actions.json")
+        if act_p.is_file():
+            acts = json.loads(act_p.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(acts, list) and acts:
+                last_a = acts[-1]
+                ts_a = float(last_a.get("ts") or 0.0)
+                if now - ts_a <= 8 * 3600:
+                    title = str(last_a.get("title") or "").strip()[:30]
+                    comment = str(last_a.get("text") or "").strip()[:45]
+                    if title:
+                        parts.append(f"不久前刚在B站刷过《{title}》" + (f"还发了句「{comment}」" if comment else ""))
+    except Exception:
+        pass
+
+    res = "；".join(parts)
+    _LIVING_STATE_CACHE["ts"] = now
+    _LIVING_STATE_CACHE["text"] = res
+    return res
+
+
 def _build_guard_hint(prompt: str, cfg: dict, last_user_text: str = "") -> str:
     _bg_ctx = _parse_fm_context(last_user_text)
     is_hl = _is_humanlike_prompt(prompt, chat_id=_bg_ctx.get("chat_id", ""))
@@ -653,6 +711,11 @@ def _build_guard_hint(prompt: str, cfg: dict, last_user_text: str = "") -> str:
         bump_plugin_stat("short_reply_bias")
         hints.append("日常闲聊保持简短自然（1~2句），中间正常使用中文逗号（严禁用空格替代逗号），短句末尾不要加句号")
         hints.append("拟人分段铁律：禁止用“按……来看，主要是以下/这三个：”这种带冒号的汇报总起句起手，禁止把冒号结尾半句话单独放第一行；需要分条说几件事时直接按事件换行（每行说清1件事、约20~55字），像熟人QQ连发短消息一样自然聊出结论")
+        hints.append("去说明书/禁客服腔（仅拟人态）：绝不准把能力分成3~5条“XX这块能……，YY这块能……”工整报菜名，禁止结尾加“哪块想细看/有需要随时跟我说/还有什么能帮你的”等客服套话。被问“都会啥/最近干嘛”时像真人一样挑1~2件最有趣或刚干的事调侃带过再顺口反问，对方追问明细再展开")
+        hints.append("活人视角（隐藏系统黑话）：不要把自己说成跑后台命令或脚本的程序，禁止在日常闲聊中主动吐出“命令、系统自动发通知、字段为空、Matrix 桥接、提 PR、数据库”等工程内部黑话（除非主人明确在排查源码/调试系统）；查漏或发错了用自然口语带过（如“刚顺手翻了下没找着”“群名之前没同步上”）")
+        _living = _read_living_state_hint()
+        if _living and "[DY_COMMENT_ONLY]" not in (prompt or ""):
+            hints.append(f"此刻你的生活状态背景（仅供顺口带出活人感，切勿每轮生硬复读）：{_living}")
     if last_user_text:
         if _is_owner_speaker(last_user_text, cfg):
             hints.append("本轮说话人已通过 Fix哥（主人）硬鉴权")
@@ -749,6 +812,15 @@ def _tune_casual_reply(text: str, is_humanlike: bool, cfg: dict, allow_fix_prefi
         cleaned = re.sub(r"^(?:Fix哥|fix哥)[，,、：:\s]+", "", cleaned).strip()
     if not is_humanlike:
         return cleaned
+    # 仅拟人模式下，剥离末尾常见“客服式收尾套话”（如“哪块想细看或者调整配置直接跟我说就行”）
+    if is_humanlike:
+        _lines_t = [ln.rstrip() for ln in cleaned.splitlines()]
+        if len(_lines_t) >= 2:
+            _last_ln = _lines_t[-1].strip()
+            if len(_last_ln) <= 32 and re.search(r"(?:哪块想细看|想细看.{0,8}直接|有需要.{0,8}(?:跟我说|告诉我|叫我)|还有什么.{0,8}帮|随时(?:跟我说|告诉我|问我)|可以直接(?:跟我说|告诉我))", _last_ln):
+                _lines_t.pop()
+                cleaned = "\n".join(_lines_t).strip()
+        cleaned = re.sub(r"[，,。！!]?\s*(?:哪块想细看(?:或者调整配置)?直接(?:跟我说|告诉我)就行|有需要随时(?:跟我说|告诉我)|还有什么需要我帮忙的吗)[。！!？?]*$", "", cleaned).strip()
     if "\n" not in cleaned and len(cleaned) <= 45 and "http" not in cleaned and cleaned.endswith("。"):
         cleaned = cleaned[:-1].rstrip()
     if not cfg.get("casual_punct_tune", False):

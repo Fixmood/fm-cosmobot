@@ -8,22 +8,25 @@ module Bot.Handler.Ask.Coalesce
   ( coalesceKey
   , mergeWindowMessages
   , enqueueCoalesced
+  , enqueueCoalescedDebounced
   ) where
 
 import Bot.Core.Message
 import Bot.Prelude hiding (atomicModifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import qualified Bot.Effect.Concurrency as Concurrency
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.Text as Text
-import Data.IORef (IORef, atomicModifyIORef', newIORef)
+import Data.Time.Clock (UTCTime, diffUTCTime, getCurrentTime)
 import System.IO.Unsafe (unsafePerformIO)
 
 -- | 每个会话的待合并消息（新消息在前）与「是否已挂定时器」标记。
 data CoalesceState = CoalesceState
   { pendingMessages :: IORef (Map.Map Text [IncomingMessage])
   , scheduledKeys :: IORef (Set.Set Text)
+  , lastArrivalAt :: IORef (Map.Map Text UTCTime)
   }
 
 {-# NOINLINE coalesceState #-}
@@ -31,7 +34,8 @@ coalesceState :: CoalesceState
 coalesceState = unsafePerformIO do
   pending <- newIORef Map.empty
   scheduled <- newIORef Set.empty
-  pure CoalesceState{pendingMessages = pending, scheduledKeys = scheduled}
+  arrivals <- newIORef Map.empty
+  pure CoalesceState{pendingMessages = pending, scheduledKeys = scheduled, lastArrivalAt = arrivals}
 
 -- | 会话键：平台 + 会话 id（私聊没有会话 id 时退回发送者）。
 coalesceKey :: IncomingMessage -> Text
@@ -68,6 +72,50 @@ enqueueCoalesced windowMs maxMessages key message runBatch = do
     void $ Concurrency.fork [i|ask.coalesce|] do
       Concurrency.sleepMicroseconds (max 0 windowMs * 1000)
       flushCoalesced key runBatch
+  when (size >= maxMessages) do
+    flushCoalesced key runBatch
+
+-- | 拟人态滑动防抖窗口：每次新消息到达都会顺延等待静默 windowMs（总等待不超过 maxWaitMs）。
+enqueueCoalescedDebounced
+  :: (Concurrency.Concurrency :> es, IOE :> es, KatipE :> es)
+  => Int
+  -> Int
+  -> Int
+  -> Text
+  -> IncomingMessage
+  -> ([IncomingMessage] -> Eff es ())
+  -> Eff es ()
+enqueueCoalescedDebounced windowMs maxWaitMs maxMessages key message runBatch = do
+  now <- liftIO getCurrentTime
+  size <- liftIO do
+    atomicModifyIORef' coalesceState.lastArrivalAt \arr -> (Map.insert key now arr, ())
+    atomicModifyIORef' coalesceState.pendingMessages \current ->
+      let updated = Map.insertWith (++) key [message] current
+      in (updated, length (Map.findWithDefault [] key updated))
+  firstInWindow <- liftIO do
+    atomicModifyIORef' coalesceState.scheduledKeys \scheduled ->
+      if Set.member key scheduled
+        then (scheduled, False)
+        else (Set.insert key scheduled, True)
+  logInfo [i|FM coalesce-debounce: buffered key=#{key} count=#{size} win=#{windowMs}ms|]
+  when firstInWindow do
+    void $ Concurrency.fork [i|ask.coalesce-debounce|] do
+      let loop startedAt = do
+            tNow <- liftIO getCurrentTime
+            mLast <- liftIO $ Map.lookup key <$> readIORef coalesceState.lastArrivalAt
+            let totalElapsedMs = round (diffUTCTime tNow startedAt * 1000) :: Int
+                quietMs = maybe windowMs (\lt -> round (diffUTCTime tNow lt * 1000)) mLast
+                remainQuietMs = max 0 (windowMs - quietMs)
+                remainMaxMs = max 0 (maxWaitMs - totalElapsedMs)
+            if remainQuietMs <= 30 || remainMaxMs <= 30
+              then flushCoalesced key runBatch
+              else do
+                Concurrency.sleepMicroseconds (min remainQuietMs remainMaxMs * 1000)
+                stillPending <- liftIO $ Set.member key <$> readIORef coalesceState.scheduledKeys
+                when stillPending (loop startedAt)
+      Concurrency.sleepMicroseconds (max 0 windowMs * 1000)
+      stillPending <- liftIO $ Set.member key <$> readIORef coalesceState.scheduledKeys
+      when stillPending (loop now)
   when (size >= maxMessages) do
     flushCoalesced key runBatch
 
