@@ -2457,12 +2457,28 @@ def proxy_subscription_update(url: str = "") -> dict:
             grp["proxies"] = list(new_names)
         elif gname == "🧲 AI":
             grp["proxies"] = ["🚀 自动选择"] + ai_prefer + ["♻️ 手动选择节点", "DIRECT"]
+        elif gname == "⚡ Codex":
+            codex_pool = [n for n in real_names if not any(bad in n for bad in ("香港", "HK"))]
+            grp["proxies"] = codex_pool or ai_prefer
         else:
             # 保留内置策略组引用，仅替换其中的旧具体节点
             kept = [x for x in grp["proxies"] if x in special_keep or any((g.get("name") == x) for g in (cur_doc.get("proxy-groups") or []) if isinstance(g, dict))]
             if not kept:
                 kept = ["♻️ 手动选择节点", "🚀 自动选择", "DIRECT"]
             grp["proxies"] = kept
+    if not any(isinstance(g, dict) and g.get("name") == "⚡ Codex" for g in (cur_doc.get("proxy-groups") or [])):
+        codex_pool = [n for n in real_names if not any(bad in n for bad in ("香港", "HK"))] or ai_prefer
+        cur_doc.setdefault("proxy-groups", []).append({
+            "name": "⚡ Codex",
+            "type": "url-test",
+            "url": "https://chatgpt.com/cdn-cgi/trace",
+            "interval": 180,
+            "tolerance": 80,
+            "proxies": codex_pool,
+        })
+    listeners = [l for l in (cur_doc.get("listeners") or []) if isinstance(l, dict) and l.get("name") != "codex-dedicated"]
+    listeners.append({"name": "codex-dedicated", "type": "mixed", "port": 7891, "listen": "172.20.0.1", "proxy": "⚡ Codex"})
+    cur_doc["listeners"] = listeners
 
     PROXY_CFG_FILE.write_text(yaml.safe_dump(cur_doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
     SUB_URL_FILE.parent.mkdir(parents=True, exist_ok=True)
