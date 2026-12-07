@@ -781,7 +781,7 @@ def _build_guard_hint(prompt: str, cfg: dict, last_user_text: str = "") -> str:
             hints.append(mhint)
     if is_hl and "ChatGroup" in prompt:
         hints.append("看懂再说：先结合前几条同一说话人的连续文字（链接/数字/话题）理解清楚再回；若文字已有明确指向，禁止无视文字去硬猜历史表情图；真接错了痛快认栽不死硬顶嘴")
-    elif (not is_hl) and (not _ms_text) and "[DY_COMMENT_ONLY]" not in (prompt or ""):
+    elif (not is_hl) and "[DY_COMMENT_ONLY]" not in (prompt or "") and not re.search(r"(不列清单|不列长清单|不分条|禁止分条|段落形式|散文)", _ms_text or ""):
         hints.append(
             "当前未开启拟人模式，请保持清爽利落的标准助手排版：先一句话破题后空一行，多条推荐/对比/步骤请用空行分组和 `- ` 短横线分条列出（可适度用 `**重点**` 加粗，勿写成挤在一起的大段散文或用“直接冲/拉满”等网感安利词），问句末尾正常用问号"
         )
