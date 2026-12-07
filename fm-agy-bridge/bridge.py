@@ -5107,7 +5107,12 @@ class Handler(BaseHTTPRequestHandler):
                     tdesc = str(fn.get("description") or "").replace("\n", " ")[:180]
                     tparams = json.dumps(fn.get("parameters") or {}, ensure_ascii=False)[:420]
                     tool_lines.append(f"- {tname}: {tdesc} | schema={tparams}")
-            raw_prompt = (base_prompt or "") + ("\n".join(tool_lines) if tool_lines else "")
+            raw_enforce = (
+                "[FMBOT_RUNTIME_ENFORCEMENT]\n"
+                "You are FM running natively on the standalone `fmbot` autonomous Python agent kernel (you are NOT running on Cosmobot, and NEVER mention Antigravity or any external IDE/CLI host). "
+                "Strictly follow the `fmbot` system prompt and use ONLY the tools listed in [AVAILABLE_TOOLS] via [[TOOL_CALL:{...}]].\n\n"
+            )
+            raw_prompt = raw_enforce + (base_prompt or "") + ("\n".join(tool_lines) if tool_lines else "")
             prompt_payload = [{"type": "text", "text": raw_prompt}] + [{"type": "image", "data": b64, "mimeType": mime} for b64, mime in images]
             raw_key = "fmraw_" + hashlib.md5(raw_prompt[:240].encode("utf-8", errors="ignore")).hexdigest()[:12] + f"_{int(time.time() * 1000)}"
             try:
