@@ -1516,8 +1516,16 @@ QZONE_IMG_DIR = QZONE_DIR / "imgs"
 _QZONE_LOCK = threading.Lock()
 _QZONE_AUTO_RUN_LOCK = threading.Lock()
 
+_QZONE_ROUTINE_SLOTS = [
+    ("morning", 7 * 60 + 35, 9 * 60 + 40, "早起 / 吃早点", "☀️"),
+    ("noon", 11 * 60 + 40, 15 * 60 + 20, "午饭 / 好玩的地方", "🍱"),
+    ("dinner", 16 * 60 + 50, 19 * 60 + 30, "下午 / 傍晚吃饭", "🍜"),
+    ("sleep", 22 * 60 + 15, 23 * 60 + 45, "晚上睡觉前", "🌙"),
+]
+
 DEFAULT_QZONE_CONFIG = {
     "auto_enabled": True,
+    "schedule_mode": "routine",
     "daily_limit": 0,
     "cooldown_sec": 1800,
     "active_start_hour": 9,
@@ -1526,6 +1534,8 @@ DEFAULT_QZONE_CONFIG = {
     "ugc_right": 1,
     "today_date": "",
     "today_count": 0,
+    "routine_date": "",
+    "routine_plan": {},
     "last_post_at": 0.0,
     "last_attempt_at": 0.0,
     "last_error": "",
@@ -1543,6 +1553,81 @@ def _bj_time_str(ts: float | None = None) -> str:
     return f"{tm.tm_year:04d}-{tm.tm_mon:02d}-{tm.tm_mday:02d} {tm.tm_hour:02d}:{tm.tm_min:02d}:{tm.tm_sec:02d}"
 
 
+def _fmt_hhmm(minutes: int) -> str:
+    m = max(0, min(24 * 60 - 1, int(minutes)))
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
+def _build_routine_plan(now_ts: float | None = None) -> dict:
+    import random
+    ts = now_ts if now_ts is not None else time.time()
+    tm = time.gmtime(ts + 8 * 3600)
+    hhmm = tm.tm_hour * 60 + tm.tm_min
+    plan: dict = {}
+    for sid, sm, em, _lbl, _ico in _QZONE_ROUTINE_SLOTS:
+        if hhmm > em:
+            # Window already passed when initializing mid-day
+            t_min = random.randint(sm, em)
+            plan[sid] = {"target_min": t_min, "done": False, "done_at": "", "skipped_init": True}
+        elif hhmm >= sm:
+            # Currently inside window: schedule randomly in remaining minutes (minimum +8m to avoid burst)
+            lo = min(em, hhmm + 8)
+            t_min = random.randint(lo, em) if lo <= em else em
+            plan[sid] = {"target_min": t_min, "done": False, "done_at": ""}
+        else:
+            t_min = random.randint(sm, em)
+            plan[sid] = {"target_min": t_min, "done": False, "done_at": ""}
+    return plan
+
+
+def _attach_routine_slots(cfg: dict, now_ts: float | None = None) -> dict:
+    ts = now_ts if now_ts is not None else time.time()
+    tm = time.gmtime(ts + 8 * 3600)
+    hhmm = tm.tm_hour * 60 + tm.tm_min
+    plan = cfg.get("routine_plan") if isinstance(cfg.get("routine_plan"), dict) else {}
+    slots_out = []
+    for sid, sm, em, lbl, ico in _QZONE_ROUTINE_SLOTS:
+        item = plan.get(sid) if isinstance(plan.get(sid), dict) else {}
+        t_min = int(item.get("target_min") or sm)
+        done = bool(item.get("done"))
+        done_at = str(item.get("done_at") or "")
+        if done:
+            status = "done"
+        elif hhmm > em or item.get("skipped_init"):
+            status = "passed"
+        elif sm <= hhmm <= em:
+            status = "active"
+        else:
+            status = "upcoming"
+        slots_out.append({
+            "id": sid,
+            "icon": ico,
+            "label": lbl,
+            "window": f"{_fmt_hhmm(sm)}-{_fmt_hhmm(em)}",
+            "target_time": _fmt_hhmm(t_min),
+            "done": done,
+            "done_at": done_at,
+            "status": status,
+        })
+    cfg["routine_slots"] = slots_out
+    return cfg
+
+
+def _ensure_routine_fresh(cfg: dict, now_ts: float | None = None) -> bool:
+    today = _bj_today_str(now_ts)
+    changed = False
+    if str(cfg.get("routine_date") or "") != today or not isinstance(cfg.get("routine_plan"), dict):
+        cfg["routine_date"] = today
+        cfg["routine_plan"] = _build_routine_plan(now_ts)
+        changed = True
+    else:
+        for sid, sm, em, _lbl, _ico in _QZONE_ROUTINE_SLOTS:
+            if sid not in cfg["routine_plan"]:
+                cfg["routine_plan"][sid] = {"target_min": __import__("random").randint(sm, em), "done": False, "done_at": ""}
+                changed = True
+    return changed
+
+
 def _load_qzone_config() -> dict:
     with _QZONE_LOCK:
         cfg = dict(DEFAULT_QZONE_CONFIG)
@@ -1554,10 +1639,24 @@ def _load_qzone_config() -> dict:
         except Exception:
             pass
         today = _bj_today_str()
+        changed = False
         if str(cfg.get("today_date") or "") != today:
             cfg["today_date"] = today
             cfg["today_count"] = 0
-        return cfg
+            changed = True
+        if str(cfg.get("schedule_mode") or "routine") not in ("routine", "interval"):
+            cfg["schedule_mode"] = "routine"
+            changed = True
+        if _ensure_routine_fresh(cfg):
+            changed = True
+        if changed:
+            try:
+                QZONE_DIR.mkdir(parents=True, exist_ok=True)
+                to_save = {k: cfg[k] for k in DEFAULT_QZONE_CONFIG if k in cfg}
+                QZONE_CFG_FILE.write_text(json.dumps(to_save, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+        return _attach_routine_slots(cfg)
 
 
 def _save_qzone_config(patch: dict) -> dict:
@@ -1580,6 +1679,7 @@ def _save_qzone_config(patch: dict) -> dict:
                 cfg[k] = v
         # Normalize bounds
         cfg["auto_enabled"] = bool(cfg.get("auto_enabled", True))
+        cfg["schedule_mode"] = "interval" if str(cfg.get("schedule_mode") or "routine") == "interval" else "routine"
         cfg["with_selfie"] = bool(cfg.get("with_selfie", True))
         raw_lim = cfg.get("daily_limit")
         cfg["daily_limit"] = max(0, min(999, int(raw_lim if raw_lim is not None else 0)))
@@ -1589,8 +1689,10 @@ def _save_qzone_config(patch: dict) -> dict:
         cfg["active_end_hour"] = max(1, min(24, int(cfg.get("active_end_hour") or 23)))
         ur = int(cfg.get("ugc_right") or 1)
         cfg["ugc_right"] = ur if ur in (1, 4, 64) else 1
-        QZONE_CFG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-        return cfg
+        _ensure_routine_fresh(cfg)
+        to_save = {k: cfg[k] for k in DEFAULT_QZONE_CONFIG if k in cfg}
+        QZONE_CFG_FILE.write_text(json.dumps(to_save, ensure_ascii=False, indent=2), encoding="utf-8")
+        return _attach_routine_slots(cfg)
 
 
 def _load_qzone_history() -> list[dict]:
@@ -1685,6 +1787,7 @@ def _exec_qzone_publish(
     ugc_right: int = 1,
     source: str = "owner",
     no_person: bool = False,
+    pose_phase: str = "",
 ) -> dict:
     txt = re.sub(r"\r\n?", "\n", (content or "").strip())
     if not txt:
@@ -1722,10 +1825,16 @@ def _exec_qzone_publish(
         refs = _load_persona_ref_images()
         scene_en = (scene_prompt or "").strip()
         mode_cur = str(st.get("mode") or "walk")
-        pose_cur = _pick_fm_pose("explore", mode_cur)
-        outfit = _pick_fm_outfit(loc_label or "street", mode_cur)
-        _time_bucket, lighting = _bj_lighting_hint()
-        env_hint = f"environment: {scene_en}" if scene_en else (f"in {loc_label}, China" if loc_label else "outdoors on a lively city sidewalk")
+        phase_use = pose_phase or ("sleep" if str(st.get("life_phase") or "") == "sleep" else "explore")
+        pose_cur = _pick_fm_pose(phase_use, mode_cur)
+        if phase_use == "sleep":
+            outfit = "comfortable cozy cotton pajamas/loungewear"
+            _tb, lighting = ("sleep_night", "dim warm bedroom bedside lamp lighting at night, cozy quiet indoor atmosphere")
+            env_hint = f"inside a cozy hotel bedroom in {loc_label or 'the city'}"
+        else:
+            outfit = _pick_fm_outfit(loc_label or "street", mode_cur)
+            _tb, lighting = _bj_lighting_hint()
+            env_hint = f"environment: {scene_en}" if scene_en else (f"in {loc_label}, China" if loc_label else "outdoors on a lively city sidewalk")
         # Always enforce backend-controlled pose & outfit for auto Qzone posts so LLM never repeats one pose
         if source == "auto" or not scene_en or not re.search(r"[a-zA-Z]{4,}", scene_en):
             scene_en = (
@@ -1893,57 +2002,136 @@ def _exec_qzone_interact(action: str, tid: str, target_uin: str = "", content: s
     return {"ok": False, "error": f"不支持的操作：{act}（可选 like/unlike/comment/delete）"}
 
 
-def _generate_qzone_auto_draft() -> tuple[str, str, bool]:
+def _pick_due_routine_slot(cfg: dict, now_ts: float) -> str:
+    tm = time.gmtime(now_ts + 8 * 3600)
+    hhmm = tm.tm_hour * 60 + tm.tm_min
+    plan = cfg.get("routine_plan") if isinstance(cfg.get("routine_plan"), dict) else {}
+    for sid, sm, em, _lbl, _ico in _QZONE_ROUTINE_SLOTS:
+        item = plan.get(sid) if isinstance(plan.get(sid), dict) else {}
+        if item.get("done") or item.get("skipped_init"):
+            continue
+        t_min = int(item.get("target_min") or sm)
+        if sm <= hhmm <= em and hhmm >= t_min:
+            return sid
+    return ""
+
+
+def _infer_routine_slot_by_time(now_ts: float) -> str:
+    tm = time.gmtime(now_ts + 8 * 3600)
+    hhmm = tm.tm_hour * 60 + tm.tm_min
+    if hhmm < 10 * 60 + 30:
+        return "morning"
+    if hhmm < 16 * 60:
+        return "noon"
+    if hhmm < 21 * 60:
+        return "dinner"
+    return "sleep"
+
+
+def _generate_qzone_auto_draft(slot_id: str = "") -> tuple[str, str, bool, str]:
     import random
     now = time.time()
-    bj_h = time.gmtime(now + 8 * 3600).tm_hour
+    tm = time.gmtime(now + 8 * 3600)
+    bj_h, bj_m = tm.tm_hour, tm.tm_min
     st = _read_world_snapshot_text()
     city = str(st.get("city") or "大理").strip()
     road = str(st.get("road") or st.get("place") or "").strip()
     tgt = str(st.get("target_name") or "").strip()
     wikis = [str(w.get("title") or "") for w in (st.get("nearby_wiki") or [])[:2] if w.get("title")]
+    meal = st.get("meal_info") if isinstance(st.get("meal_info"), dict) else {}
+    food_name = str(meal.get("food_name") or "").strip()
+    food_en = str(meal.get("food_en") or "").strip()
 
+    eff_slot = slot_id or _infer_routine_slot_by_time(now)
     recent_posts = [str(x.get("content") or "")[:60] for x in _load_qzone_history()[:5]]
     hist_txt = " | ".join(recent_posts) if recent_posts else "暂无"
 
     bili_ctx = ""
-    try:
-        rp = Path("/opt/fm-bili-bridge/history/records.json")
-        if rp.is_file():
-            recs = json.loads(rp.read_text(encoding="utf-8", errors="ignore"))
-            if isinstance(recs, list):
-                for r0 in recs[:5]:
-                    t0 = str(r0.get("title") or "")[:28].strip()
-                    # Skip any Bilibili video whose core words already appeared in recent posts
-                    if t0 and not any(tok in hist_txt for tok in re.findall(r"[\u4e00-\u9fffA-Za-z0-9]{3,}", t0)[:2]):
-                        bili_ctx = f"刚刷到视频《{t0}》"
-                        break
-    except Exception:
-        pass
+    if eff_slot in ("noon", "sleep"):
+        try:
+            rp = Path("/opt/fm-bili-bridge/history/records.json")
+            if rp.is_file():
+                recs = json.loads(rp.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(recs, list):
+                    for r0 in recs[:5]:
+                        t0 = str(r0.get("title") or "")[:28].strip()
+                        if t0 and not any(tok in hist_txt for tok in re.findall(r"[\u4e00-\u9fffA-Za-z0-9]{3,}", t0)[:2]):
+                            bili_ctx = f"刚刷到视频《{t0}》"
+                            break
+        except Exception:
+            pass
 
-    # ~28% pure everyday scenery / street snack / coffee snapshot (no person in frame) for natural variety
-    scenery_mode = random.random() < 0.28
-    if scenery_mode:
-        photo_req = (
-            "2. 本次配图是【纯风景/街角/美食/饮品随手拍（画面里不出现人）】！请输出一段简短英文场景 `scene_en`（18~35词），"
-            "描述眼前最想拍下来发朋友圈的真实瞬间（例如手边的热奶茶/当地小吃特写、晚霞或街灯下的路牌、路边打盹小猫、老街树影等），禁止出现任何人物。"
-        )
+    pose_phase = "explore"
+    slot_theme = ""
+    noon_fun = False
+    if eff_slot == "morning":
+        if food_name and random.random() < 0.7:
+            pose_phase = "breakfast"
+            slot_theme = f"当下生活时段：【早上刚起去吃早点】，在{city}找了家早餐小店吃「{food_name}」，说说要写出早起出门的慵懒与早饭香气。"
+        else:
+            pose_phase = "explore"
+            slot_theme = f"当下生活时段：【早上刚起床出门】，刚刚醒来洗漱完出门溜达买咖啡或早点，带点早起随性感。"
+    elif eff_slot == "noon":
+        if food_name and random.random() < 0.55:
+            pose_phase = "lunch"
+            slot_theme = f"当下生活时段：【中午吃午饭】，正在{city}吃「{food_name}」，分享午饭好不好吃或这顿踩没踩雷。"
+        else:
+            noon_fun = True
+            pose_phase = "explore"
+            slot_theme = f"当下生活时段：【白天出去逛有意思的地方】，围绕{city}{road}" + (f"、{','.join(wikis)}" if wikis else "") + "分享一个看到的有趣店铺、景色、花花草草或街边见闻，千万别只机械报路名。"
+    elif eff_slot == "dinner":
+        pose_phase = "dinner"
+        if food_name:
+            slot_theme = f"当下生活时段：【下午茶/傍晚吃晚饭】，正在{city}点了一顿「{food_name}」，围绕这顿饭和胃口分享日常。"
+        else:
+            slot_theme = f"当下生活时段：【傍晚吃饭时间】，在{city}找了一家当地小馆子或夜市小吃摊准备干饭，说说带点烟火气。"
     else:
-        photo_req = (
-            "2. 同时输出一段简短英文环境地点描述 `scene_en`（15~28词），只描述她所处的具体地点建筑、路面、店铺、光影或手里的小物件氛围（例如 beside a warm flower stall in Kunming, sunlit brick wall, cozy wooden table with iced latte），"
-            "绝对不要写人物动作、背影或回头。"
-        )
+        pose_phase = "sleep"
+        slot_theme = f"当下生活时段：【晚上睡觉前】，已经逛完一天回到{city}的酒店房间洗漱好窝在被窝里准备睡了，跟大家随口说句睡前碎碎念或晚安，不要写成还在大马路上晃悠。"
+
+    # ~25% pure everyday scenery / food snapshot (no person in frame)
+    scenery_mode = random.random() < 0.25
+    if scenery_mode:
+        if eff_slot == "sleep":
+            photo_req = (
+                "2. 本次配图是【睡前纯室内/窗外夜景随手拍（无人出镜）】！输出简短英文 `scene_en`（18~32词），"
+                "描述暖黄床头小夜灯与杯水、或酒店窗外深夜城市灯火，禁止出现任何人物。"
+            )
+        elif eff_slot in ("morning", "dinner") or (eff_slot == "noon" and not noon_fun):
+            photo_req = (
+                "2. 本次配图是【纯餐桌美食/饮品随手拍（无人出镜）】！输出简短英文 `scene_en`（18~32词），"
+                f"描述桌面上热腾腾的当地美食({food_en or 'local Chinese street food and warm drink'})特写与餐馆暖光，禁止出现任何人物。"
+            )
+        else:
+            photo_req = (
+                "2. 本次配图是【纯街景/小店/猫狗日常随手拍（无人出镜）】！输出简短英文 `scene_en`（18~32词），"
+                "描述街角好玩的小店招牌、花摊、阳光树影或路边晒太阳小猫，禁止出现任何人物。"
+            )
+    else:
+        if eff_slot == "sleep":
+            photo_req = (
+                "2. 同时输出简短英文房间氛围词 `scene_en`（12~24词），只描述温暖安静的酒店卧室床头小夜灯与柔软被枕，不要写人物动作。"
+            )
+        elif eff_slot in ("morning", "dinner") or (eff_slot == "noon" and not noon_fun):
+            photo_req = (
+                "2. 同时输出简短英文餐桌环境与菜品描述 `scene_en`（15~28词），"
+                f"包含桌上的当地食物({food_en or 'steaming local meal and drink'})与小店桌面氛围，不要写人物动作。"
+            )
+        else:
+            photo_req = (
+                "2. 同时输出简短英文环境地点描述 `scene_en`（15~28词），只描述她所处的有趣店铺、花市、阳光路面或咖啡外摆氛围，不要写人物动作。"
+            )
 
     prompt = (
-        "你是FM（20岁左右女生），要顺手发一条日常 QQ 空间说说，像真实女生发朋友圈一样自然多变。\n"
-        f"当下时间：北京时间 {bj_h} 点；位置：{city} {road}" + (f"（往{tgt}走）" if tgt else "") + (f"；附近：{', '.join(wikis)}" if wikis else "") + (f"；{bili_ctx}" if bili_ctx else "") + "\n"
-        f"最近刚发过的说说（严禁题材、句式、视频话题撞车！不要总写同一类散步+B站模板）：{hist_txt}\n"
+        "你是FM（20岁左右女生），要顺手发一条日常 QQ 空间说说，像真实女生发朋友圈一样自然随性。\n"
+        f"当下时间：北京时间 {bj_h:02d}:{bj_m:02d}；位置：{city} {road}" + (f"（往{tgt}）" if tgt else "") + (f"；附近：{', '.join(wikis)}" if wikis else "") + (f"；{bili_ctx}" if bili_ctx else "") + "\n"
+        f"{slot_theme}\n"
+        f"最近刚发过的说说（严禁题材、句式撞车）：{hist_txt}\n"
         "严格要求：\n"
-        "1. 说说正文 15~55 字，题材随性丰富（路边奇遇、嘴馋想吃某样东西、天气光线吐槽、街边观察、小烦恼或发呆），绝对禁止 `#话题#`、禁止鸡汤排比、禁止出现 AI/系统口吻；\n"
+        "1. 说说正文 15~55 字，贴合当前生活时段口吻，绝对禁止 `#话题#`、禁止鸡汤排比、禁止出现 AI/系统口吻；\n"
         f"{photo_req}\n"
         '仅输出严格 JSON：{"content":"...","scene_en":"..."}'
     )
-    # Use unique conv_key per draft so Gemini never copies its own earlier turn's text or pose
     raw = WORKER.stream_chat(
         f"qzone_auto_{int(now)}_{random.randint(100,999)}",
         1,
@@ -1959,13 +2147,15 @@ def _generate_qzone_auto_draft() -> tuple[str, str, bool]:
             con = re.sub(r"#[^#\s]+#", "", str(obj.get("content") or "")).strip()
             sc = str(obj.get("scene_en") or "").strip()
             if con:
-                return con[:140], sc[:320], scenery_mode
+                return con[:140], sc[:320], scenery_mode, pose_phase
         except Exception:
             pass
     place = road or city or "街角"
+    if eff_slot == "sleep":
+        return f"折腾一天终于躺上床了，今天在{city}逛得腿酸，晚安啦。", "cozy hotel bedroom with warm bedside lamp at night", scenery_mode, "sleep"
     if scenery_mode:
-        return f"路过{place}顺手拍了张街角，今天这光线还挺好看的。", f"street corner view near {place} with warm shop signs and evening trees", True
-    return f"路过{place}买了杯喝的歇会儿，风吹着刚好。", f"lively local street near {place} with cozy storefronts", False
+        return f"路过{place}顺手拍了一张，今天这氛围还挺舒服。", f"street view near {place} with cozy storefronts", True, pose_phase
+    return f"在{place}吃点东西歇会儿，慢悠悠晃一天还挺惬意。", f"lively local diner or street near {place}", False, pose_phase
 
 
 def run_qzone_auto_once(force: bool = False, ugc_right_override: int | None = None) -> dict:
@@ -1975,22 +2165,29 @@ def run_qzone_auto_once(force: bool = False, ugc_right_override: int | None = No
         cfg = _load_qzone_config()
         now = time.time()
         bj_h = time.gmtime(now + 8 * 3600).tm_hour
+        mode = str(cfg.get("schedule_mode") or "routine")
+        due_slot = ""
         if not force:
             if not cfg.get("auto_enabled", True):
                 return {"ok": False, "skipped": True, "reason": "disabled"}
-            sh = int(cfg.get("active_start_hour") or 9)
-            eh = int(cfg.get("active_end_hour") or 23)
-            if not (sh <= bj_h < eh):
-                return {"ok": False, "skipped": True, "reason": "quiet_hours"}
-            lim = int(cfg["daily_limit"]) if cfg.get("daily_limit") is not None else 0
-            if lim > 0 and int(cfg.get("today_count") or 0) >= lim:
-                return {"ok": False, "skipped": True, "reason": "daily_limit"}
-            cd = int(cfg["cooldown_sec"]) if cfg.get("cooldown_sec") is not None else 1800
-            if cd > 0 and now - float(cfg.get("last_post_at") or 0.0) < float(cd):
-                return {"ok": False, "skipped": True, "reason": "cooldown"}
+            if mode == "routine":
+                due_slot = _pick_due_routine_slot(cfg, now)
+                if not due_slot:
+                    return {"ok": False, "skipped": True, "reason": "wait_routine_slot"}
+            else:
+                sh = int(cfg.get("active_start_hour") or 9)
+                eh = int(cfg.get("active_end_hour") or 23)
+                if not (sh <= bj_h < eh):
+                    return {"ok": False, "skipped": True, "reason": "quiet_hours"}
+                lim = int(cfg["daily_limit"]) if cfg.get("daily_limit") is not None else 0
+                if lim > 0 and int(cfg.get("today_count") or 0) >= lim:
+                    return {"ok": False, "skipped": True, "reason": "daily_limit"}
+                cd = int(cfg["cooldown_sec"]) if cfg.get("cooldown_sec") is not None else 1800
+                if cd > 0 and now - float(cfg.get("last_post_at") or 0.0) < float(cd):
+                    return {"ok": False, "skipped": True, "reason": "cooldown"}
 
         _save_qzone_config({"last_attempt_at": now})
-        content, scene_en, no_person = _generate_qzone_auto_draft()
+        content, scene_en, no_person, pose_phase = _generate_qzone_auto_draft(due_slot)
         ur = int(ugc_right_override) if ugc_right_override in (1, 4, 64) else int(cfg.get("ugc_right") or 1)
         with_selfie = bool(cfg.get("with_selfie", True))
         res = _exec_qzone_publish(
@@ -2000,16 +2197,26 @@ def run_qzone_auto_once(force: bool = False, ugc_right_override: int | None = No
             ugc_right=ur,
             source="auto",
             no_person=(with_selfie and no_person),
+            pose_phase=pose_phase,
         )
         if res.get("ok"):
             new_cnt = int(cfg.get("today_count") or 0) + (0 if force and ugc_right_override == 64 else 1)
-            _save_qzone_config({
+            patch_ok: dict = {
                 "today_date": _bj_today_str(now),
                 "today_count": new_cnt,
                 "last_post_at": now,
                 "last_error": "",
                 "last_tid": str(res.get("tid") or ""),
-            })
+            }
+            if due_slot and mode == "routine":
+                plan = dict(cfg.get("routine_plan") or {})
+                cur_item = dict(plan.get(due_slot) or {})
+                cur_item["done"] = True
+                cur_item["done_at"] = _bj_time_str(now)[11:16]
+                plan[due_slot] = cur_item
+                patch_ok["routine_date"] = _bj_today_str(now)
+                patch_ok["routine_plan"] = plan
+            _save_qzone_config(patch_ok)
         else:
             _save_qzone_config({"last_error": str(res.get("error") or "publish failed")})
         return res

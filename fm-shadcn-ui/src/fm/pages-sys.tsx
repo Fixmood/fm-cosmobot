@@ -212,7 +212,9 @@ export function QQPage() {
           <div>
             <CardTitle className='text-base'>QQ 空间与自主营业</CardTitle>
             <CardDescription>
-              固定 FM 人物底图 + Codex(GPT) 动态换装生活照发说说 · 今日已发 {qCfg.today_count ?? 0}{Number(qCfg.daily_limit ?? 0) > 0 ? `/${qCfg.daily_limit}` : ' 条（不限次数）'}
+              {(qCfg.schedule_mode || 'routine') === 'routine'
+                ? `生活四时段随机发（早起/午逛/晚饭/睡前各1张）· 今日已发 ${qCfg.today_count ?? 0} 条`
+                : `固定间隔轮询模式 · 今日已发 ${qCfg.today_count ?? 0}${Number(qCfg.daily_limit ?? 0) > 0 ? `/${qCfg.daily_limit}` : ' 条（不限次数）'}`}
               {qCfg.last_error ? ` · 最近错误：${qCfg.last_error}` : ''}
             </CardDescription>
           </div>
@@ -232,27 +234,47 @@ export function QQPage() {
         <CardContent className='space-y-4'>
           <div className='grid gap-3 rounded-lg border bg-muted/30 p-3 sm:grid-cols-2 lg:grid-cols-4'>
             <div className='space-y-1'>
-              <div className='text-xs text-muted-foreground'>每日上限</div>
+              <div className='text-xs text-muted-foreground'>营业节奏</div>
               <select className='h-8 w-full rounded-md border bg-background px-2 text-xs'
-                value={qCfg.daily_limit ?? 0}
-                onChange={(e) => saveQzCfg({ daily_limit: Number(e.target.value) })}>
-                <option value={0}>不限次数</option>
-                {[1, 2, 3, 5, 10].map((n) => <option key={n} value={n}>{n} 条/天</option>)}
+                value={qCfg.schedule_mode || 'routine'}
+                onChange={(e) => saveQzCfg({ schedule_mode: e.target.value })}>
+                <option value='routine'>生活四时段（随机时刻）</option>
+                <option value='interval'>固定间隔轮询</option>
               </select>
             </div>
-            <div className='space-y-1'>
-              <div className='text-xs text-muted-foreground'>营业最小间隔</div>
-              <select className='h-8 w-full rounded-md border bg-background px-2 text-xs'
-                value={qCfg.cooldown_sec ?? 1800}
-                onChange={(e) => saveQzCfg({ cooldown_sec: Number(e.target.value) })}>
-                <option value={600}>10 分钟</option>
-                <option value={1800}>30 分钟（活跃）</option>
-                <option value={3600}>1 小时</option>
-                <option value={7200}>2 小时</option>
-                <option value={14400}>4 小时</option>
-                <option value={21600}>6 小时</option>
-              </select>
-            </div>
+            {(qCfg.schedule_mode || 'routine') === 'interval' ? (
+              <>
+                <div className='space-y-1'>
+                  <div className='text-xs text-muted-foreground'>每日上限</div>
+                  <select className='h-8 w-full rounded-md border bg-background px-2 text-xs'
+                    value={qCfg.daily_limit ?? 0}
+                    onChange={(e) => saveQzCfg({ daily_limit: Number(e.target.value) })}>
+                    <option value={0}>不限次数</option>
+                    {[1, 2, 3, 5, 10].map((n) => <option key={n} value={n}>{n} 条/天</option>)}
+                  </select>
+                </div>
+                <div className='space-y-1'>
+                  <div className='text-xs text-muted-foreground'>营业最小间隔</div>
+                  <select className='h-8 w-full rounded-md border bg-background px-2 text-xs'
+                    value={qCfg.cooldown_sec ?? 1800}
+                    onChange={(e) => saveQzCfg({ cooldown_sec: Number(e.target.value) })}>
+                    <option value={600}>10 分钟</option>
+                    <option value={1800}>30 分钟（活跃）</option>
+                    <option value={3600}>1 小时</option>
+                    <option value={7200}>2 小时</option>
+                    <option value={14400}>4 小时</option>
+                    <option value={21600}>6 小时</option>
+                  </select>
+                </div>
+              </>
+            ) : (
+              <div className='space-y-1 sm:col-span-1 lg:col-span-1'>
+                <div className='text-xs text-muted-foreground'>手动触发限制</div>
+                <div className='flex h-8 items-center rounded-md border bg-background/60 px-2.5 text-xs text-muted-foreground'>
+                  手动/群聊发说说不限次数
+                </div>
+              </div>
+            )}
             <div className='space-y-1'>
               <div className='text-xs text-muted-foreground'>默认可见权限</div>
               <select className='h-8 w-full rounded-md border bg-background px-2 text-xs'
@@ -267,10 +289,25 @@ export function QQPage() {
               <div className='text-xs text-muted-foreground'>自主营业带图自拍</div>
               <Button variant={qCfg.with_selfie !== false ? 'secondary' : 'outline'} size='sm' className='h-8 w-full text-xs'
                 onClick={() => saveQzCfg({ with_selfie: qCfg.with_selfie === false })}>
-                {qCfg.with_selfie !== false ? '默认 Codex 参考底图换装配图' : '仅发纯文字说说'}
+                {qCfg.with_selfie !== false ? 'Codex 换装照 + 纯随手拍' : '仅发纯文字说说'}
               </Button>
             </div>
           </div>
+          {(qCfg.schedule_mode || 'routine') === 'routine' && Array.isArray(qCfg.routine_slots) && qCfg.routine_slots.length > 0 && (
+            <div className='grid gap-2 sm:grid-cols-2 lg:grid-cols-4'>
+              {qCfg.routine_slots.map((sl: any) => (
+                <div key={sl.id} className='flex items-center justify-between gap-2 rounded-lg border bg-background/80 px-3 py-2 text-xs'>
+                  <div className='min-w-0'>
+                    <div className='truncate font-medium'>{sl.icon} {sl.label}</div>
+                    <div className='truncate font-mono text-[11px] text-muted-foreground'>{sl.window} · 抽定 {sl.target_time}</div>
+                  </div>
+                  <Badge variant={sl.status === 'done' ? 'default' : sl.status === 'active' ? 'secondary' : 'outline'} className='shrink-0 text-[10px]'>
+                    {sl.status === 'done' ? `已发 ${sl.done_at || ''}` : sl.status === 'active' ? '待触发' : sl.status === 'passed' ? '已过窗' : '未到'}
+                  </Badge>
+                </div>
+              ))}
+            </div>
+          )}
 
           <div className='space-y-2 rounded-lg border p-3'>
             <div className='text-xs font-medium text-muted-foreground'>手写发布说说（支持仅自己可见测试或随手配一张 FM 人物照）</div>
