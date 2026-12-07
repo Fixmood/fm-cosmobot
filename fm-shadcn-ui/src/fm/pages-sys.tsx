@@ -212,7 +212,7 @@ export function QQPage() {
           <div>
             <CardTitle className='text-base'>QQ 空间与自主营业</CardTitle>
             <CardDescription>
-              固定 FM 人物底图 + Codex(GPT) 动态换装自拍发说说 · 今日已发 {qCfg.today_count ?? 0}/{qCfg.daily_limit ?? 2} 条
+              固定 FM 人物底图 + Codex(GPT) 动态换装生活照发说说 · 今日已发 {qCfg.today_count ?? 0}{Number(qCfg.daily_limit ?? 0) > 0 ? `/${qCfg.daily_limit}` : ' 条（不限次数）'}
               {qCfg.last_error ? ` · 最近错误：${qCfg.last_error}` : ''}
             </CardDescription>
           </div>
@@ -234,19 +234,22 @@ export function QQPage() {
             <div className='space-y-1'>
               <div className='text-xs text-muted-foreground'>每日上限</div>
               <select className='h-8 w-full rounded-md border bg-background px-2 text-xs'
-                value={qCfg.daily_limit ?? 2}
+                value={qCfg.daily_limit ?? 0}
                 onChange={(e) => saveQzCfg({ daily_limit: Number(e.target.value) })}>
-                {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n} 条/天</option>)}
+                <option value={0}>不限次数</option>
+                {[1, 2, 3, 5, 10].map((n) => <option key={n} value={n}>{n} 条/天</option>)}
               </select>
             </div>
             <div className='space-y-1'>
               <div className='text-xs text-muted-foreground'>营业最小间隔</div>
               <select className='h-8 w-full rounded-md border bg-background px-2 text-xs'
-                value={qCfg.cooldown_sec ?? 14400}
+                value={qCfg.cooldown_sec ?? 1800}
                 onChange={(e) => saveQzCfg({ cooldown_sec: Number(e.target.value) })}>
+                <option value={600}>10 分钟</option>
+                <option value={1800}>30 分钟（活跃）</option>
                 <option value={3600}>1 小时</option>
                 <option value={7200}>2 小时</option>
-                <option value={14400}>4 小时（推荐）</option>
+                <option value={14400}>4 小时</option>
                 <option value={21600}>6 小时</option>
               </select>
             </div>

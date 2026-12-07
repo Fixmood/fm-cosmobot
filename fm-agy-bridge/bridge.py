@@ -1518,8 +1518,8 @@ _QZONE_AUTO_RUN_LOCK = threading.Lock()
 
 DEFAULT_QZONE_CONFIG = {
     "auto_enabled": True,
-    "daily_limit": 2,
-    "cooldown_sec": 14400,
+    "daily_limit": 0,
+    "cooldown_sec": 1800,
     "active_start_hour": 9,
     "active_end_hour": 23,
     "with_selfie": True,
@@ -1581,8 +1581,10 @@ def _save_qzone_config(patch: dict) -> dict:
         # Normalize bounds
         cfg["auto_enabled"] = bool(cfg.get("auto_enabled", True))
         cfg["with_selfie"] = bool(cfg.get("with_selfie", True))
-        cfg["daily_limit"] = max(1, min(10, int(cfg.get("daily_limit") or 2)))
-        cfg["cooldown_sec"] = max(1800, min(86400, int(cfg.get("cooldown_sec") or 14400)))
+        raw_lim = cfg.get("daily_limit")
+        cfg["daily_limit"] = max(0, min(999, int(raw_lim if raw_lim is not None else 0)))
+        raw_cd = cfg.get("cooldown_sec")
+        cfg["cooldown_sec"] = max(600, min(86400, int(raw_cd if raw_cd is not None else 1800)))
         cfg["active_start_hour"] = max(0, min(23, int(cfg.get("active_start_hour") or 9)))
         cfg["active_end_hour"] = max(1, min(24, int(cfg.get("active_end_hour") or 23)))
         ur = int(cfg.get("ugc_right") or 1)
@@ -1953,9 +1955,11 @@ def run_qzone_auto_once(force: bool = False, ugc_right_override: int | None = No
             eh = int(cfg.get("active_end_hour") or 23)
             if not (sh <= bj_h < eh):
                 return {"ok": False, "skipped": True, "reason": "quiet_hours"}
-            if int(cfg.get("today_count") or 0) >= int(cfg.get("daily_limit") or 2):
+            lim = int(cfg["daily_limit"]) if cfg.get("daily_limit") is not None else 0
+            if lim > 0 and int(cfg.get("today_count") or 0) >= lim:
                 return {"ok": False, "skipped": True, "reason": "daily_limit"}
-            if now - float(cfg.get("last_post_at") or 0.0) < float(cfg.get("cooldown_sec") or 14400):
+            cd = int(cfg["cooldown_sec"]) if cfg.get("cooldown_sec") is not None else 1800
+            if cd > 0 and now - float(cfg.get("last_post_at") or 0.0) < float(cd):
                 return {"ok": False, "skipped": True, "reason": "cooldown"}
 
         _save_qzone_config({"last_attempt_at": now})
