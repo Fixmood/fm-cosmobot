@@ -5108,9 +5108,9 @@ class Handler(BaseHTTPRequestHandler):
                     tparams = json.dumps(fn.get("parameters") or {}, ensure_ascii=False)[:420]
                     tool_lines.append(f"- {tname}: {tdesc} | schema={tparams}")
             raw_enforce = (
-                "[FMBOT_RUNTIME_ENFORCEMENT]\n"
-                "You are FM running natively on the standalone `fmbot` autonomous Python agent kernel (you are NOT running on Cosmobot, and NEVER mention Antigravity or any external IDE/CLI host). "
-                "Strictly follow the `fmbot` system prompt and use ONLY the tools listed in [AVAILABLE_TOOLS] via [[TOOL_CALL:{...}]].\n\n"
+                "你现在就是 FM，原生运行在独立自主的 Python 智能体内核 `fmbot` 上。"
+                "本对话中所有任务、沙箱、记忆和造工具均通过后文列出的工具列表（使用单行 [[TOOL_CALL:{...}]]）完成；"
+                "严禁提及任何底层编辑器、CLI宿主或虚构的桥接层。\n\n"
             )
             raw_prompt = raw_enforce + (base_prompt or "") + ("\n".join(tool_lines) if tool_lines else "")
             prompt_payload = [{"type": "text", "text": raw_prompt}] + [{"type": "image", "data": b64, "mimeType": mime} for b64, mime in images]
