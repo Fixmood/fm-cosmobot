@@ -2314,38 +2314,58 @@ def _load_persona_ref_images(single: bool = True) -> list[tuple[str, bytes]]:
     return pool
 
 
-def _pick_fm_outfit(loc_desc: str = "", mode_str: str = "walk") -> str:
-    """按季节时段与出行方式随机搭配 FM 的日常穿搭（只锁长相和发型，衣服每次自然变化）。"""
+_DAILY_OUTFIT_LOCK = threading.Lock()
+_DAILY_OUTFIT_FILE = QZONE_DIR / "daily_outfit.json"
+
+
+def _pick_fm_outfit(loc_desc: str = "", mode_str: str = "walk", date_override: str = "") -> str:
+    """按北京时间【每日一套】固定外出日常穿搭（同日内早/中/晚外出、吃饭、在哪全穿同一套，次日再换新；睡前另穿睡衣）。"""
     import random
-    month = time.gmtime(time.time() + 8 * 3600).tm_mon
-    is_cold = month in (11, 12, 1, 2, 3)
-    if any(k in (loc_desc or "") for k in ("哈尔滨", "长春", "沈阳", "北京", "张家口")):
-        pool = [
-            "a cozy off-white puffer jacket over a soft beige knit sweater and plaid scarf",
-            "a warm camel wool coat layered over a ribbed cream turtleneck and dark jeans",
-            "a fluffy oatmeal fleece zip jacket with a dark knit beanie and casual denim",
-        ]
-    elif is_cold:
-        pool = [
-            "a relaxed charcoal wool coat over a cream knit sweater and blue jeans",
-            "an oatmeal ribbed cardigan over a crisp white tee and casual dark trousers",
-            "a cropped vintage coffee-brown corduroy jacket over a soft gray hoodie",
-            "a dark navy duffle jacket with a light gray knit scarf and casual sneakers look",
-            "a soft cream sherpa fleece pullover with subtle silver necklace and loose denim",
-            "a sage-green casual trench jacket over a white long-sleeve knit top",
-        ]
-    else:
-        pool = [
-            "a breezy sky-blue cotton button-up shirt over a white camisole",
-            "a soft lavender cropped knit cardigan with light-wash denim jeans",
-            "a relaxed striped long-sleeve tee with a canvas crossbody bag",
-            "a crisp cream linen blouse and light khaki casual pants",
-        ]
-    if mode_str == "cycle":
-        pool.append("a sporty windbreaker jacket in muted olive green over a white tee")
-    elif mode_str == "drive":
-        pool.append("a soft caramel suede jacket over a clean white knit top")
-    return random.choice(pool)
+    today = date_override or _bj_today_str()
+    with _DAILY_OUTFIT_LOCK:
+        if not date_override and _DAILY_OUTFIT_FILE.is_file():
+            try:
+                saved = json.loads(_DAILY_OUTFIT_FILE.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(saved, dict) and str(saved.get("date") or "") == today and str(saved.get("outfit") or "").strip():
+                    return str(saved["outfit"]).strip()
+            except Exception:
+                pass
+
+        month = time.gmtime(time.time() + 8 * 3600).tm_mon
+        is_cold = month in (11, 12, 1, 2, 3)
+        if any(k in (loc_desc or "") for k in ("哈尔滨", "长春", "沈阳", "北京", "张家口")):
+            pool = [
+                "a cozy off-white puffer jacket over a soft beige knit sweater, scarf and dark jeans",
+                "a warm camel wool coat layered over a ribbed cream turtleneck and wide-leg blue jeans",
+                "a fluffy oatmeal fleece zip jacket with dark casual denim and white sneakers",
+            ]
+        elif is_cold:
+            pool = [
+                "a relaxed charcoal wool coat over a cream knit sweater, blue jeans and white sneakers",
+                "an oatmeal ribbed cardigan over a crisp white tee, dark trousers and sneakers",
+                "a cropped vintage coffee-brown corduroy jacket over a soft gray hoodie and casual jeans",
+                "a dark navy duffle jacket with a light gray knit scarf, dark jeans and sneakers",
+                "a soft cream sherpa fleece pullover with subtle silver necklace, loose blue denim and sneakers",
+                "a sage-green casual trench jacket over a white long-sleeve knit top and blue jeans",
+            ]
+        else:
+            pool = [
+                "a breezy sky-blue cotton button-up shirt over a white camisole and light denim",
+                "a soft lavender cropped knit cardigan with light-wash denim jeans and sneakers",
+                "a relaxed striped long-sleeve tee with casual trousers and a canvas crossbody bag",
+                "a crisp cream linen blouse and light khaki casual pants",
+            ]
+        chosen = random.choice(pool)
+        if not date_override:
+            try:
+                QZONE_DIR.mkdir(parents=True, exist_ok=True)
+                _DAILY_OUTFIT_FILE.write_text(
+                    json.dumps({"date": today, "outfit": chosen}, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
+        return chosen
 
 
 _POSE_HIST_LOCK = threading.Lock()
