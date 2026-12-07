@@ -3871,8 +3871,17 @@ def _load_provider_key(section: str) -> tuple[str, str]:
         return "", ""
 
 def _detect_quota_error(err_text: str) -> tuple[bool, str]:
-    low = (err_text or "").lower()
-    if not any(k in low for k in ["quota", "rate limit", "rate_limit", "resource_exhausted", "resource exhausted", "exhausted", "429", "too many requests", "capacity", "limit exceeded", "quota reached", "resets in", "please switch to gemini models", "upgrade your subscription"]):
+    raw = err_text or ""
+    if "[[TOOL_CALL:" in raw:
+        return False, ""
+    low = raw.lower()
+    has_429 = bool(
+        re.search(
+            r"(?:http|status|code|error|rate|too\s*many|resource|quota)[^\n]{0,24}\b429\b|\b429\s*(?:too\s*many|rate|limit|error|exhausted)",
+            low,
+        )
+    )
+    if not has_429 and not any(k in low for k in ["quota", "rate limit", "rate_limit", "resource_exhausted", "resource exhausted", "exhausted", "too many requests", "capacity", "limit exceeded", "quota reached", "resets in", "please switch to gemini models", "upgrade your subscription"]):
         return False, ""
     reset_hint = ""
     patterns = [
@@ -3939,13 +3948,13 @@ def _run_with_fallback(conv_key, msg_count, prompt_payload, build_delta, emit_cb
         try:
             if tier == "acc1":
                 ans = WORKER.stream_chat(conv_key, msg_count, prompt_payload, build_delta, None, model_override=model_override)
-                if len(ans or "") < 500 and _detect_quota_error(ans or "")[0]:
+                if len(ans or "") < 500 and "[[TOOL_CALL:" not in (ans or "") and _detect_quota_error(ans or "")[0]:
                     raise RuntimeError(ans.strip())
                 if idx == 0 and emit_cb is not None and ans:
                     emit_cb(ans)
             elif tier == "acc2":
                 ans = WORKER2.stream_chat(conv_key, msg_count, prompt_payload, build_delta, None, model_override=model_override)
-                if len(ans or "") < 500 and _detect_quota_error(ans or "")[0]:
+                if len(ans or "") < 500 and "[[TOOL_CALL:" not in (ans or "") and _detect_quota_error(ans or "")[0]:
                     raise RuntimeError(ans.strip())
                 if idx == 0 and emit_cb is not None and ans:
                     emit_cb(ans)

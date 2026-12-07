@@ -36,13 +36,15 @@ export function ModelsPage() {
     if (a) setAccs(a)
     if (im) setImgData(im)
   }, [])
-  const load = useCallback(async () => {
-    const [m] = await Promise.all([
-      fmGet('/api/v2/models').catch(() => ({})),
-      loadQuota(false),
-    ])
+  const loadModels = useCallback(async () => {
+    const m = await fmGet('/api/v2/models').catch(() => ({}))
     setData(m)
-  }, [loadQuota])
+    return m
+  }, [])
+  const load = useCallback(async () => {
+    void loadQuota(false)
+    await loadModels()
+  }, [loadModels, loadQuota])
   useEffect(() => {
     load()
     const timer = setInterval(() => { loadQuota(false) }, 45000)
@@ -52,6 +54,9 @@ export function ModelsPage() {
   if (!data) return <PageSkeleton variant='cards' />
   const families: any[] = data.families || []
   const activeLabel = data.active_model_label || data.current_provider || '—'
+  const geminiModels: any[] = families.find((f) => f.id === 'gemini')?.models || []
+  const recoverGemini = geminiModels.find((m) => m.active) || geminiModels.find((m) => m.id === 'gemini-4-hydrogen') || geminiModels[0] || { provider: 'agy-acp', id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', current_effort: 'medium' }
+  const recoverEffort = String(recoverGemini.current_effort || 'medium')
 
   const onSelect = async (provider: string, modelId: string, modelName: string, effort: string) => {
     const label = `${modelName}（${effort}）`
@@ -63,7 +68,11 @@ export function ModelsPage() {
       toast.success(r.note || `已切换至 ${label}`)
       if (r.restart_required) setNeedRestart(true)
       else setNeedRestart(false)
-      await load()
+      if (provider === 'agy-acp') {
+        setQuota((q: any) => (q ? { ...q, fallback: { ...(q.fallback || {}), active: false } } : q))
+      }
+      await loadModels()
+      void loadQuota(false)
     } catch (e: any) { toast.error('切换失败：' + e.message) }
     finally { setBusy('') }
   }
@@ -115,7 +124,15 @@ export function ModelsPage() {
               <strong>当前已自动接力至 {quota.fallback.tier || quota.fallback.target}：</strong>
               <span>主通道额度暂用完{quota.fallback.reset_hint ? `（预计恢复：${quota.fallback.reset_hint}）` : '（具体恢复时间暂未返回）'}</span>
             </div>
-            <Badge variant='secondary'>点选下方任一 Gemini 模型可尝试切回</Badge>
+            <Button
+              type='button'
+              size='sm'
+              disabled={!!busy}
+              onClick={() => onSelect(recoverGemini.provider || 'agy-acp', recoverGemini.id, recoverGemini.name || recoverGemini.id, recoverEffort)}
+            >
+              <RotateCcw className='mr-1.5 size-3.5' />
+              {busy === `${recoverGemini.provider || 'agy-acp'}:${recoverGemini.id}:${recoverEffort}` ? '切回中…' : '立即切回 Gemini'}
+            </Button>
           </CardContent>
         </Card>
       )}
