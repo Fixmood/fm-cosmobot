@@ -1697,6 +1697,11 @@ def _collect_models_quota(force: bool = False) -> dict:
     tv_rem = sum(x["remaining"] for x in ok_tv)
     tv_lim = sum(x["limit"] for x in ok_tv)
     tv_pct = round(tv_rem * 100.0 / tv_lim, 1) if tv_lim else 0.0
+    if not ok_tv and any(x.get("rate_limited") for x in tv_list):
+        tv_bar = {"label": "Tavily 双号", "pct": 100.0, "pct_text": "查询限流", "status": "warn", "countdown": f"{len(tv_list)} 个账号 · 5分后重查", "reset": "每月1日重置"}
+    else:
+        tv_cd = f"{len(tv_list)} 个账号 · 缓存" if any(x.get("stale") for x in ok_tv) else f"{len(tv_list)} 个账号"
+        tv_bar = {"label": "Tavily 双号", "pct": tv_pct, "pct_text": f"{tv_rem}/{tv_lim}", "status": _bar_status(tv_pct), "countdown": tv_cd, "reset": "每月1日重置"}
     account_cards.append({
         "id": "api_and_search",
         "title": "API 余额与搜索池",
@@ -1704,7 +1709,7 @@ def _collect_models_quota(force: bool = False) -> dict:
         "tier": ds_info["balance"] or "API",
         "is_current": False,
         "bars": [
-            {"label": "Tavily 双号", "pct": tv_pct, "pct_text": f"{tv_rem}/{tv_lim}", "status": _bar_status(tv_pct), "countdown": f"{len(tv_list)} 个账号", "reset": "每月1日重置"},
+            tv_bar,
             {"label": "DeepSeek", "pct": 100 if ds_info["status"] == "ok" else 0, "pct_text": ds_info["balance"] or "未知", "status": "ok" if ds_info["status"] == "ok" else "danger", "countdown": ds_info["note"], "reset": ""},
         ],
     })
@@ -1789,9 +1794,34 @@ def _collect_image_providers_quota() -> dict:
     return {"current": cur_sel, "fallback": fb_sel, "items": items}
 
 
-def _collect_tavily_quota() -> list[dict]:
-    """读取 tavily-keys.json 与 config.toml 中所有 Tavily Key 并实时查询额度。"""
+_TAVILY_QUOTA_CACHE: dict = {"ts": 0.0, "cooldown_until": 0.0, "items": []}
+_TAVILY_CACHE_FILE = Path("/data/tavily-quota-cache.json")
+
+
+def _collect_tavily_quota(force: bool = False) -> list[dict]:
+    """读取 tavily-keys.json 与 config.toml 中所有 Tavily Key，带 10 分钟缓存与 429 限流退避回退。"""
     import re as _re
+
+    now = time.time()
+    if not force and _TAVILY_QUOTA_CACHE.get("items"):
+        if now - float(_TAVILY_QUOTA_CACHE.get("ts") or 0.0) < 600.0 or now < float(_TAVILY_QUOTA_CACHE.get("cooldown_until") or 0.0):
+            return list(_TAVILY_QUOTA_CACHE["items"])
+
+    disk_items: dict[str, dict] = {}
+    if _TAVILY_CACHE_FILE.exists():
+        try:
+            raw_c = json.loads(_TAVILY_CACHE_FILE.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(raw_c, dict) and isinstance(raw_c.get("by_idx"), dict):
+                disk_items = raw_c["by_idx"]
+        except Exception:
+            pass
+
+    if not force and disk_items:
+        fresh_disk = [v for v in disk_items.values() if now - float(v.get("ts") or 0.0) < 600.0]
+        if len(fresh_disk) == len(disk_items) and fresh_disk:
+            _TAVILY_QUOTA_CACHE["ts"] = max(float(v.get("ts") or 0.0) for v in fresh_disk)
+            _TAVILY_QUOTA_CACHE["items"] = fresh_disk
+            return list(fresh_disk)
 
     keys: list[str] = []
     for p_str in ("/runtime/tavily-keys.json", "/opt/fm-cosmobot/runtime/tavily-keys.json"):
@@ -1814,6 +1844,8 @@ def _collect_tavily_quota() -> list[dict]:
                     keys.append(m.group(1).strip())
                 break
     out = []
+    hit_rate_limit = False
+    any_fresh = False
     for idx, key in enumerate(keys, 1):
         try:
             req = Request("https://api.tavily.com/usage", headers={"Authorization": "Bearer " + key})
@@ -1822,9 +1854,29 @@ def _collect_tavily_quota() -> list[dict]:
             used = int(acc.get("plan_usage") or 0)
             limit = int(acc.get("plan_limit") or 0)
             rem = max(0, limit - used) if limit else 0
-            out.append({"idx": idx, "ok": True, "used": used, "limit": limit, "remaining": rem, "plan": str(acc.get("current_plan") or "Researcher")})
+            item = {"idx": idx, "ok": True, "used": used, "limit": limit, "remaining": rem, "plan": str(acc.get("current_plan") or "Researcher"), "ts": now}
+            out.append(item)
+            disk_items[str(idx)] = item
+            any_fresh = True
         except Exception as ex:
-            out.append({"idx": idx, "ok": False, "used": 0, "limit": 0, "remaining": 0, "error": str(ex)})
+            err_s = str(ex)
+            is_rl = "429" in err_s or "too many" in err_s.lower()
+            if is_rl:
+                hit_rate_limit = True
+            prev = disk_items.get(str(idx))
+            if isinstance(prev, dict) and prev.get("limit"):
+                out.append({**prev, "ok": True, "cached": True, "stale": True, "error": err_s})
+            else:
+                out.append({"idx": idx, "ok": False, "used": 0, "limit": 0, "remaining": 0, "rate_limited": is_rl, "error": err_s})
+    if any_fresh and _TAVILY_CACHE_FILE.parent.exists():
+        try:
+            _TAVILY_CACHE_FILE.write_text(json.dumps({"by_idx": disk_items, "updated_at": now}, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+    if hit_rate_limit:
+        _TAVILY_QUOTA_CACHE["cooldown_until"] = now + 300.0
+    _TAVILY_QUOTA_CACHE["ts"] = now
+    _TAVILY_QUOTA_CACHE["items"] = out
     return out
 
 
