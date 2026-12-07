@@ -5094,6 +5094,39 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "empty messages"})
             return
 
+        if str(self.headers.get("X-FM-Raw") or "") == "1":
+            tool_lines = []
+            if tools:
+                tool_lines.append("\n[AVAILABLE_TOOLS]")
+                tool_lines.append("If a tool is needed, output ONLY one line: [[TOOL_CALL:{\"name\":\"<tool>\",\"arguments\":{...}}]] (no extra markdown around it).")
+                for t in tools:
+                    fn = (t.get("function") or {}) if isinstance(t, dict) else {}
+                    tname = str(fn.get("name") or "").strip()
+                    if not tname:
+                        continue
+                    tdesc = str(fn.get("description") or "").replace("\n", " ")[:180]
+                    tparams = json.dumps(fn.get("parameters") or {}, ensure_ascii=False)[:420]
+                    tool_lines.append(f"- {tname}: {tdesc} | schema={tparams}")
+            raw_prompt = (base_prompt or "") + ("\n".join(tool_lines) if tool_lines else "")
+            prompt_payload = [{"type": "text", "text": raw_prompt}] + [{"type": "image", "data": b64, "mimeType": mime} for b64, mime in images]
+            raw_key = "fmraw_" + hashlib.md5(raw_prompt[:240].encode("utf-8", errors="ignore")).hexdigest()[:12] + f"_{int(time.time() * 1000)}"
+            try:
+                raw_ans = _run_with_fallback(raw_key, 1, prompt_payload, None, None, body, model_override=model)
+            except Exception as exc:
+                self._send_json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+                return
+            tc = _extract_tool_call(raw_ans)
+            if tc:
+                msg_obj = {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"id": f"call_{int(time.time()*1000)}", "type": "function", "function": {"name": tc[0], "arguments": json.dumps(tc[1], ensure_ascii=False)}}],
+                }
+            else:
+                msg_obj = {"role": "assistant", "content": raw_ans}
+            self._send_json(HTTPStatus.OK, {"id": f"chatcmpl-{int(time.time())}", "object": "chat.completion", "model": model, "choices": [{"index": 0, "message": msg_obj, "finish_reason": "tool_calls" if tc else "stop"}]})
+            return
+
         t0 = time.time()
         cfg = load_plugins()
         _pre_ctx = _parse_fm_context(next((_extract_msg_text(m.get("content")) for m in reversed(messages) if isinstance(m, dict) and m.get("role") == "user"), ""))
