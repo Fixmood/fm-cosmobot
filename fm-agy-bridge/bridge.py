@@ -1684,6 +1684,7 @@ def _exec_qzone_publish(
     scene_prompt: str = "",
     ugc_right: int = 1,
     source: str = "owner",
+    no_person: bool = False,
 ) -> dict:
     txt = re.sub(r"\r\n?", "\n", (content or "").strip())
     if not txt:
@@ -1709,23 +1710,27 @@ def _exec_qzone_publish(
             raw_bytes, ext = _resolve_image_bytes(gen_url)
         except Exception as exc:
             return {"ok": False, "error": f"加载配图失败：{exc}"}
+    elif no_person and (scene_prompt or "").strip():
+        _time_bucket, lighting = _bj_lighting_hint()
+        env_s = (scene_prompt or "").strip()
+        full_prompt = (
+            f"Candid realistic everyday smartphone snapshot in {loc_label or 'a cozy city street'}, "
+            f"{env_s}, {lighting}, authentic unedited daily-life mobile photography look, no people posing, no text, no watermark."
+        )
+        _t, img_u, _prov = _exec_ai_draw(full_prompt, provider="codex", size="1024x1024", fast_fail=True, ref_images=[])
     elif with_selfie or (scene_prompt or "").strip():
         refs = _load_persona_ref_images()
         scene_en = (scene_prompt or "").strip()
         mode_cur = str(st.get("mode") or "walk")
         pose_cur = _pick_fm_pose("explore", mode_cur)
-        if not scene_en:
-            outfit = _pick_fm_outfit(loc_label or "street", mode_cur)
-            scene_hint = f"in {loc_label}, China" if loc_label else "outdoors on a lively city sidewalk"
+        outfit = _pick_fm_outfit(loc_label or "street", mode_cur)
+        _time_bucket, lighting = _bj_lighting_hint()
+        env_hint = f"environment: {scene_en}" if scene_en else (f"in {loc_label}, China" if loc_label else "outdoors on a lively city sidewalk")
+        # Always enforce backend-controlled pose & outfit for auto Qzone posts so LLM never repeats one pose
+        if source == "auto" or not scene_en or not re.search(r"[a-zA-Z]{4,}", scene_en):
             scene_en = (
-                f"{pose_cur}, {scene_hint}, wearing {outfit}, "
-                "authentic natural lighting, genuine daily-life smartphone photography aesthetic, no text, no watermark."
-            )
-        elif not re.search(r"[a-zA-Z]{4,}", scene_en):
-            outfit = _pick_fm_outfit(loc_label or scene_en, mode_cur)
-            scene_en = (
-                f"{pose_cur}, scene: {scene_en}, wearing {outfit}, "
-                "authentic natural lighting, genuine daily-life smartphone photography aesthetic, no text, no watermark."
+                f"{pose_cur}, {env_hint}, wearing {outfit}, {lighting}, "
+                "genuine daily-life smartphone photography aesthetic, sharp focus, no text, no watermark."
             )
         full_prompt = _wrap_persona_edit_prompt(scene_en, bool(refs))
         _t, img_u, _prov = _exec_ai_draw(full_prompt, provider="codex", size="1024x1024", fast_fail=True, ref_images=refs)
@@ -1783,6 +1788,7 @@ def _exec_qzone_publish(
         "ugc_right": ur,
         "source": source,
         "location": loc_label,
+        "scene_prompt": (scene_prompt or "")[:240],
         "created_at": int(now),
         "time_str": _bj_time_str(now),
     }
@@ -1887,7 +1893,8 @@ def _exec_qzone_interact(action: str, tid: str, target_uin: str = "", content: s
     return {"ok": False, "error": f"不支持的操作：{act}（可选 like/unlike/comment/delete）"}
 
 
-def _generate_qzone_auto_draft() -> tuple[str, str]:
+def _generate_qzone_auto_draft() -> tuple[str, str, bool]:
+    import random
     now = time.time()
     bj_h = time.gmtime(now + 8 * 3600).tm_hour
     st = _read_world_snapshot_text()
@@ -1896,30 +1903,49 @@ def _generate_qzone_auto_draft() -> tuple[str, str]:
     tgt = str(st.get("target_name") or "").strip()
     wikis = [str(w.get("title") or "") for w in (st.get("nearby_wiki") or [])[:2] if w.get("title")]
 
+    recent_posts = [str(x.get("content") or "")[:60] for x in _load_qzone_history()[:5]]
+    hist_txt = " | ".join(recent_posts) if recent_posts else "暂无"
+
     bili_ctx = ""
     try:
         rp = Path("/opt/fm-bili-bridge/history/records.json")
         if rp.is_file():
             recs = json.loads(rp.read_text(encoding="utf-8", errors="ignore"))
-            if isinstance(recs, list) and recs:
-                r0 = recs[0]
-                bili_ctx = f"刚刷到视频《{str(r0.get('title') or '')[:28]}》"
+            if isinstance(recs, list):
+                for r0 in recs[:5]:
+                    t0 = str(r0.get("title") or "")[:28].strip()
+                    # Skip any Bilibili video whose core words already appeared in recent posts
+                    if t0 and not any(tok in hist_txt for tok in re.findall(r"[\u4e00-\u9fffA-Za-z0-9]{3,}", t0)[:2]):
+                        bili_ctx = f"刚刷到视频《{t0}》"
+                        break
     except Exception:
         pass
 
-    recent_posts = [str(x.get("content") or "")[:40] for x in _load_qzone_history()[:3]]
-    hist_txt = " / ".join(recent_posts) if recent_posts else "暂无"
+    # ~28% pure everyday scenery / street snack / coffee snapshot (no person in frame) for natural variety
+    scenery_mode = random.random() < 0.28
+    if scenery_mode:
+        photo_req = (
+            "2. 本次配图是【纯风景/街角/美食/饮品随手拍（画面里不出现人）】！请输出一段简短英文场景 `scene_en`（18~35词），"
+            "描述眼前最想拍下来发朋友圈的真实瞬间（例如手边的热奶茶/当地小吃特写、晚霞或街灯下的路牌、路边打盹小猫、老街树影等），禁止出现任何人物。"
+        )
+    else:
+        photo_req = (
+            "2. 同时输出一段简短英文环境地点描述 `scene_en`（15~28词），只描述她所处的具体地点建筑、路面、店铺、光影或手里的小物件氛围（例如 beside a warm flower stall in Kunming, sunlit brick wall, cozy wooden table with iced latte），"
+            "绝对不要写人物动作、背影或回头。"
+        )
+
     prompt = (
-        "你是FM（20岁左右女生），要顺手发一条日常 QQ 空间说说，像真实人类女大学生/自由职业者发朋友圈一样自然随性。\n"
+        "你是FM（20岁左右女生），要顺手发一条日常 QQ 空间说说，像真实女生发朋友圈一样自然多变。\n"
         f"当下时间：北京时间 {bj_h} 点；位置：{city} {road}" + (f"（往{tgt}走）" if tgt else "") + (f"；附近：{', '.join(wikis)}" if wikis else "") + (f"；{bili_ctx}" if bili_ctx else "") + "\n"
-        f"最近刚发过的说说（避免撞车）：{hist_txt}\n"
+        f"最近刚发过的说说（严禁题材、句式、视频话题撞车！不要总写同一类散步+B站模板）：{hist_txt}\n"
         "严格要求：\n"
-        "1. 说说正文 15~55 字，口语自然带点生活气息或小吐槽，绝对禁止出现 `#话题#`、禁止鸡汤排比、禁止出现 AI/代码/系统/工作报告口吻；\n"
-        "2. 同时输出一段简短英文生活照场景描述 `scene_en`（28~50词），用于画一张符合此刻场景和季节光线的 FM 本人日常照配图；禁止写成千篇一律的正脸大头举手机自拍，必须明确指定多变的友人抓拍机位、半身/全身景别与自然肢体动作（例如走动回眸、街头坐着喝饮品、斜侧背影回头、靠栏杆吹风看远方等，只写构图动作/光线/穿搭/环境，不写脸型）。\n"
+        "1. 说说正文 15~55 字，题材随性丰富（路边奇遇、嘴馋想吃某样东西、天气光线吐槽、街边观察、小烦恼或发呆），绝对禁止 `#话题#`、禁止鸡汤排比、禁止出现 AI/系统口吻；\n"
+        f"{photo_req}\n"
         '仅输出严格 JSON：{"content":"...","scene_en":"..."}'
     )
+    # Use unique conv_key per draft so Gemini never copies its own earlier turn's text or pose
     raw = WORKER.stream_chat(
-        f"qzone_auto_{_bj_today_str()}",
+        f"qzone_auto_{int(now)}_{random.randint(100,999)}",
         1,
         [{"type": "text", "text": prompt}],
         None,
@@ -1933,12 +1959,13 @@ def _generate_qzone_auto_draft() -> tuple[str, str]:
             con = re.sub(r"#[^#\s]+#", "", str(obj.get("content") or "")).strip()
             sc = str(obj.get("scene_en") or "").strip()
             if con:
-                return con[:140], sc[:320]
+                return con[:140], sc[:320], scenery_mode
         except Exception:
             pass
-    # Safe natural fallback if model response wasn't clean JSON
     place = road or city or "街角"
-    return f"下午路过{place}吹了会儿风，懒洋洋的都不想动了。", f"{_pick_fm_pose('explore', 'walk')} near {place}, soft afternoon daylight, wearing {_pick_fm_outfit(place, 'walk')}."
+    if scenery_mode:
+        return f"路过{place}顺手拍了张街角，今天这光线还挺好看的。", f"street corner view near {place} with warm shop signs and evening trees", True
+    return f"路过{place}买了杯喝的歇会儿，风吹着刚好。", f"lively local street near {place} with cozy storefronts", False
 
 
 def run_qzone_auto_once(force: bool = False, ugc_right_override: int | None = None) -> dict:
@@ -1963,15 +1990,16 @@ def run_qzone_auto_once(force: bool = False, ugc_right_override: int | None = No
                 return {"ok": False, "skipped": True, "reason": "cooldown"}
 
         _save_qzone_config({"last_attempt_at": now})
-        content, scene_en = _generate_qzone_auto_draft()
+        content, scene_en, no_person = _generate_qzone_auto_draft()
         ur = int(ugc_right_override) if ugc_right_override in (1, 4, 64) else int(cfg.get("ugc_right") or 1)
         with_selfie = bool(cfg.get("with_selfie", True))
         res = _exec_qzone_publish(
             content=content,
-            with_selfie=with_selfie,
+            with_selfie=(with_selfie and not no_person),
             scene_prompt=scene_en if with_selfie else "",
             ugc_right=ur,
             source="auto",
+            no_person=(with_selfie and no_person),
         )
         if res.get("ok"):
             new_cnt = int(cfg.get("today_count") or 0) + (0 if force and ugc_right_override == 64 else 1)
@@ -2111,9 +2139,27 @@ def _pick_fm_outfit(loc_desc: str = "", mode_str: str = "walk") -> str:
 
 _PERSONA_EDIT_PREFIX = (
     "Keep ONLY the facial identity, eyes, nose, lips, and long dark hair with wispy bangs of the young Chinese woman from the reference photos. "
-    "COMPLETELY CHANGE the camera angle, framing, distance, and body pose: do NOT copy the close-up front-facing arm-out selfie pose, "
-    "and do NOT keep the indoor tank top or bedroom from the references. Follow this new composition strictly: "
+    "Do NOT copy the close-up front-facing arm-out selfie pose or indoor tank top/bedroom from the references. "
+    "NEVER depict a back view or backward head-turn over the shoulder; keep her torso and face oriented naturally forward or 45-degree front-three-quarter toward the camera. "
+    "Follow this exact scene and pose: "
 )
+_POSE_HIST_LOCK = threading.Lock()
+_POSE_HISTORY: dict[str, list[int]] = {}
+
+
+def _bj_lighting_hint(hhmm: int | None = None) -> tuple[str, str]:
+    if hhmm is None:
+        tm = time.gmtime(time.time() + 8 * 3600)
+        hhmm = tm.tm_hour * 60 + tm.tm_min
+    if hhmm >= 23 * 60 + 30 or hhmm < 7 * 60 + 30:
+        return "sleep_night", "dim warm bedroom bedside lamp lighting at night, cozy quiet indoor atmosphere"
+    if hhmm < 10 * 60 + 30:
+        return "morning", "soft gentle morning daylight"
+    if hhmm < 17 * 60:
+        return "day", "natural afternoon daylight"
+    if hhmm < 19 * 60:
+        return "dusk", "warm golden dusk sunset lighting, restaurant and street lights glowing"
+    return "evening", "authentic nighttime city street lighting with warm streetlamps, illuminated shopfronts and evening bokeh lights, handheld night-mode phone photo look"
 
 
 def _wrap_persona_edit_prompt(scene_body: str, has_refs: bool) -> str:
@@ -2123,39 +2169,47 @@ def _wrap_persona_edit_prompt(scene_body: str, has_refs: bool) -> str:
 
 
 def _pick_fm_pose(phase: str = "explore", mode_str: str = "walk") -> str:
-    """随机挑选多样化的他拍抓拍/生活瞬间/构图与动作，打破单一正面大头自拍感。"""
+    """随机挑选多样化的正面/斜前方他拍与坐姿（严禁背影扭头，且避开连续重复动作）。"""
     import random
 
     if phase == "sleep":
         pool = [
-            "Cozy third-person nighttime bedroom candid photo from a side angle, she is lying comfortably on her side under a soft quilt glancing relaxedly at her phone screen",
-            "Relaxed indoor night photo sitting cross-legged on the bed hugging a plush pillow with hair slightly messy, soft sleepy smile looking off-camera",
-            "Candid quiet bedtime photo sitting on the edge of the bed leaning lightly on one hand holding a warm mug of water, natural relaxed posture",
+            "Front-three-quarter nighttime bedroom candid photo propped comfortably against soft pillows under a cozy duvet glancing relaxedly at her phone with warm lamp glow",
+            "Relaxed indoor night photo sitting cross-legged facing forward on the bed hugging a plush pillow with hair slightly tousled and a soft sleepy smile",
+            "Candid quiet bedtime medium photo sitting comfortably at the bedside resting her chin in one hand holding a warm mug, relaxed natural posture",
         ]
-        return random.choice(pool)
-
-    if phase in ("breakfast", "lunch", "afternoon_tea", "dinner"):
+    elif phase in ("breakfast", "lunch", "afternoon_tea", "dinner"):
         pool = [
-            "Across-the-table third-person dining photo taken by a friend sitting opposite her, medium shot showing her leaning forward happily picking up chopsticks or spoon over the dishes",
-            "Candid three-quarter angle restaurant lifestyle photo sitting by the window resting her chin lightly on one hand looking down curiously at the freshly served food",
-            "Medium candid dining table photo holding a warm bowl or teacup with both hands at chest height while seated casually, relaxed genuine expression slightly turned to the side",
-            "Elevated diagonal lifestyle shot at a cozy local diner, she is sitting back slightly laughing naturally while reaching toward the dish on the table",
+            "Across-the-table third-person dining photo taken by a friend sitting opposite her, medium shot facing forward as she happily picks up chopsticks over the dishes",
+            "Candid front-three-quarter restaurant lifestyle photo sitting by the window resting her cheek lightly on one hand smiling beside the freshly served dishes",
+            "Medium candid dining table photo facing forward holding a warm ceramic bowl or teacup with both hands at chest height, relaxed genuine smile",
+            "Elevated diagonal across-the-table lifestyle shot at a cozy local diner, she is leaning forward playfully smiling over the freshly served plates",
         ]
-        return random.choice(pool)
+    else:
+        pool = [
+            "Front-facing medium candid street photograph captured while walking naturally toward the camera on a sidewalk, hair tucked lightly behind one ear, relaxed warm smile",
+            "Natural waist-up outdoor lifestyle photo standing relaxed at a 45-degree front-three-quarter angle beside a street railing or shopfront holding a warm takeaway coffee cup",
+            "Candid front-three-quarter full-to-waist outdoor photo sitting casually on a wooden park bench or stone steps with hands resting on her lap, smiling toward camera",
+            "Casual three-quarter indoor mirror photograph inside a cozy cafe corner or boutique glass storefront showing her outfit and relaxed standing posture",
+            "Medium front-angle lifestyle snapshot pausing near a lively sidewalk stall holding a cup of iced milk tea in both hands with a bright natural expression",
+            "Natural front-three-quarter medium portrait leaning comfortably with her shoulder against a sunlit wall or railing, looking cheerfully toward the camera with gentle breeze in her hair",
+        ]
+        if mode_str == "cycle":
+            pool.append("Front-three-quarter outdoor street photo standing beside a parked city bicycle facing forward with one hand resting lightly on the handlebar")
+        elif mode_str == "drive":
+            pool.append("Candid front-angle passenger-seat lifestyle photo inside a car resting one elbow near the window looking cheerfully at the camera")
 
-    pool = [
-        "Third-person candid half-body street photo taken by a friend walking behind her, she is mid-stride turning her head back over one shoulder toward the camera with hair swaying naturally",
-        "Natural three-quarter length outdoor lifestyle photo leaning casually against a sunlit street railing with one hand tucked into her pocket looking relaxedly off-camera",
-        "Candid medium-wide sidewalk photo captured while strolling along the street holding a takeaway coffee or milk tea cup in hand, unposed natural gait",
-        "Casual outdoor waist-to-full-body photo sitting relaxedly on a stone bench or curb steps with knees angled sideways, elbows resting lightly on her lap looking sideways",
-        "Side-profile medium candid photograph on a tree-lined street, angled sunlight catching her hair as she looks up slightly at street signs with relaxed shoulders",
-        "Casual three-quarter mirror photo inside a cozy stylish cafe or glass storefront reflection showing her outfit and relaxed standing posture rather than a close-up face shot",
-    ]
-    if mode_str == "cycle":
-        pool.append("Third-person outdoor street photo standing casually beside a parked bicycle with one hand resting on the handlebar and body angled sideways toward the street")
-    elif mode_str == "drive":
-        pool.append("Candid side-angle lifestyle photo leaning casually beside a parked car door or seated by the passenger window watching passing street scenery")
-    return random.choice(pool)
+    key = phase if phase in ("sleep", "breakfast", "lunch", "afternoon_tea", "dinner") else "explore"
+    with _POSE_HIST_LOCK:
+        used = _POSE_HISTORY.get(key, [])
+        avail = [i for i in range(len(pool)) if i not in used]
+        if not avail:
+            used = used[-1:] if len(pool) > 1 else []
+            avail = [i for i in range(len(pool)) if i not in used]
+        pick = random.choice(avail)
+        used = (used + [pick])[-max(1, min(4, len(pool) - 1)):]
+        _POSE_HISTORY[key] = used
+    return pool[pick]
 
 
 def _should_attach_fm_persona_refs(prompt: str) -> bool:
@@ -2366,21 +2420,7 @@ def _draw_world_selfie_cached(
     if meal_override and meal_override.get("food_en"):
         phase = str(meal_override.get("meal_phase") or "lunch")
 
-    if hhmm >= 23 * 60 + 30 or hhmm < 7 * 60 + 30:
-        time_bucket = "sleep_night"
-        lighting = "dim warm bedroom bedside lamp lighting at night, cozy quiet indoor atmosphere"
-    elif hhmm < 10 * 60 + 30:
-        time_bucket = "morning"
-        lighting = "soft gentle morning daylight"
-    elif hhmm < 17 * 60:
-        time_bucket = "day"
-        lighting = "natural afternoon daylight"
-    elif hhmm < 19 * 60:
-        time_bucket = "dusk"
-        lighting = "warm golden dusk sunset lighting, restaurant and street lights glowing"
-    else:
-        time_bucket = "evening"
-        lighting = "authentic nighttime city street lighting with warm streetlamps, illuminated shopfronts and evening bokeh lights, handheld night-mode phone photo look"
+    time_bucket, lighting = _bj_lighting_hint(hhmm)
 
     food_name = str(meal.get("food_name") or "")
     food_en = str(meal.get("food_en") or "")
