@@ -1710,21 +1710,22 @@ def _exec_qzone_publish(
     elif with_selfie or (scene_prompt or "").strip():
         refs = _load_persona_ref_images()
         scene_en = (scene_prompt or "").strip()
+        mode_cur = str(st.get("mode") or "walk")
+        pose_cur = _pick_fm_pose("explore", mode_cur)
         if not scene_en:
-            outfit = _pick_fm_outfit(loc_label or "street", str(st.get("mode") or "walk"))
-            scene_hint = f"in {loc_label}, China" if loc_label else "outdoors on a city sidewalk in soft natural daylight"
+            outfit = _pick_fm_outfit(loc_label or "street", mode_cur)
+            scene_hint = f"in {loc_label}, China" if loc_label else "outdoors on a lively city sidewalk"
             scene_en = (
-                f"Candid casual handheld selfie photograph {scene_hint}, "
-                f"wearing {outfit}, natural expression, slightly imperfect daily life phone-camera framing, authentic natural daylight."
+                f"{pose_cur}, {scene_hint}, wearing {outfit}, "
+                "authentic natural lighting, genuine daily-life smartphone photography aesthetic, no text, no watermark."
             )
         elif not re.search(r"[a-zA-Z]{4,}", scene_en):
-            outfit = _pick_fm_outfit(loc_label or scene_en, "walk")
-            scene_en = f"Candid casual lifestyle selfie photograph, scene: {scene_en}, wearing {outfit}, authentic natural lighting, phone camera look."
-        full_prompt = (
-            "Keep the exact facial identity, eyes, nose, lips, and long dark hair with wispy bangs of the young Chinese woman in the reference photos. "
-            "Do NOT keep the indoor tank top or bedroom from the reference photos. "
-            + scene_en
-        )
+            outfit = _pick_fm_outfit(loc_label or scene_en, mode_cur)
+            scene_en = (
+                f"{pose_cur}, scene: {scene_en}, wearing {outfit}, "
+                "authentic natural lighting, genuine daily-life smartphone photography aesthetic, no text, no watermark."
+            )
+        full_prompt = _wrap_persona_edit_prompt(scene_en, bool(refs))
         _t, img_u, _prov = _exec_ai_draw(full_prompt, provider="codex", size="1024x1024", fast_fail=True, ref_images=refs)
         if not img_u:
             return {"ok": False, "error": f"Codex 生图失败：{_t}"}
@@ -1912,7 +1913,7 @@ def _generate_qzone_auto_draft() -> tuple[str, str]:
         f"最近刚发过的说说（避免撞车）：{hist_txt}\n"
         "严格要求：\n"
         "1. 说说正文 15~55 字，口语自然带点生活气息或小吐槽，绝对禁止出现 `#话题#`、禁止鸡汤排比、禁止出现 AI/代码/系统/工作报告口吻；\n"
-        "2. 同时输出一段简短英文自拍场景描述 `scene_en`（25~45词），用于画一张符合此刻场景和季节光线的 FM 本人生活自拍配图（只写景别/光线/穿搭/地点氛围，不写脸型）。\n"
+        "2. 同时输出一段简短英文生活照场景描述 `scene_en`（28~50词），用于画一张符合此刻场景和季节光线的 FM 本人日常照配图；禁止写成千篇一律的正脸大头举手机自拍，必须明确指定多变的友人抓拍机位、半身/全身景别与自然肢体动作（例如走动回眸、街头坐着喝饮品、斜侧背影回头、靠栏杆吹风看远方等，只写构图动作/光线/穿搭/环境，不写脸型）。\n"
         '仅输出严格 JSON：{"content":"...","scene_en":"..."}'
     )
     raw = WORKER.stream_chat(
@@ -1935,7 +1936,7 @@ def _generate_qzone_auto_draft() -> tuple[str, str]:
             pass
     # Safe natural fallback if model response wasn't clean JSON
     place = road or city or "街角"
-    return f"下午路过{place}吹了会儿风，懒洋洋的都不想动了。", f"Candid handheld outdoor selfie near {place}, soft afternoon daylight, wearing casual light cardigan and jeans."
+    return f"下午路过{place}吹了会儿风，懒洋洋的都不想动了。", f"{_pick_fm_pose('explore', 'walk')} near {place}, soft afternoon daylight, wearing {_pick_fm_outfit(place, 'walk')}."
 
 
 def run_qzone_auto_once(force: bool = False, ugc_right_override: int | None = None) -> dict:
@@ -2101,6 +2102,55 @@ def _pick_fm_outfit(loc_desc: str = "", mode_str: str = "walk") -> str:
         pool.append("a sporty windbreaker jacket in muted olive green over a white tee")
     elif mode_str == "drive":
         pool.append("a soft caramel suede jacket over a clean white knit top")
+    return random.choice(pool)
+
+
+_PERSONA_EDIT_PREFIX = (
+    "Keep ONLY the facial identity, eyes, nose, lips, and long dark hair with wispy bangs of the young Chinese woman from the reference photos. "
+    "COMPLETELY CHANGE the camera angle, framing, distance, and body pose: do NOT copy the close-up front-facing arm-out selfie pose, "
+    "and do NOT keep the indoor tank top or bedroom from the references. Follow this new composition strictly: "
+)
+
+
+def _wrap_persona_edit_prompt(scene_body: str, has_refs: bool) -> str:
+    if has_refs:
+        return _PERSONA_EDIT_PREFIX + scene_body
+    return "Candid realistic lifestyle photograph of a lively young Chinese woman in her early 20s. " + scene_body
+
+
+def _pick_fm_pose(phase: str = "explore", mode_str: str = "walk") -> str:
+    """随机挑选多样化的他拍抓拍/生活瞬间/构图与动作，打破单一正面大头自拍感。"""
+    import random
+
+    if phase == "sleep":
+        pool = [
+            "Cozy third-person nighttime bedroom candid photo from a side angle, she is lying comfortably on her side under a soft quilt glancing relaxedly at her phone screen",
+            "Relaxed indoor night photo sitting cross-legged on the bed hugging a plush pillow with hair slightly messy, soft sleepy smile looking off-camera",
+            "Candid quiet bedtime photo sitting on the edge of the bed leaning lightly on one hand holding a warm mug of water, natural relaxed posture",
+        ]
+        return random.choice(pool)
+
+    if phase in ("breakfast", "lunch", "afternoon_tea", "dinner"):
+        pool = [
+            "Across-the-table third-person dining photo taken by a friend sitting opposite her, medium shot showing her leaning forward happily picking up chopsticks or spoon over the dishes",
+            "Candid three-quarter angle restaurant lifestyle photo sitting by the window resting her chin lightly on one hand looking down curiously at the freshly served food",
+            "Medium candid dining table photo holding a warm bowl or teacup with both hands at chest height while seated casually, relaxed genuine expression slightly turned to the side",
+            "Elevated diagonal lifestyle shot at a cozy local diner, she is sitting back slightly laughing naturally while reaching toward the dish on the table",
+        ]
+        return random.choice(pool)
+
+    pool = [
+        "Third-person candid half-body street photo taken by a friend walking behind her, she is mid-stride turning her head back over one shoulder toward the camera with hair swaying naturally",
+        "Natural three-quarter length outdoor lifestyle photo leaning casually against a sunlit street railing with one hand tucked into her pocket looking relaxedly off-camera",
+        "Candid medium-wide sidewalk photo captured while strolling along the street holding a takeaway coffee or milk tea cup in hand, unposed natural gait",
+        "Casual outdoor waist-to-full-body photo sitting relaxedly on a stone bench or curb steps with knees angled sideways, elbows resting lightly on her lap looking sideways",
+        "Side-profile medium candid photograph on a tree-lined street, angled sunlight catching her hair as she looks up slightly at street signs with relaxed shoulders",
+        "Casual three-quarter mirror photo inside a cozy stylish cafe or glass storefront reflection showing her outfit and relaxed standing posture rather than a close-up face shot",
+    ]
+    if mode_str == "cycle":
+        pool.append("Third-person outdoor street photo standing casually beside a parked bicycle with one hand resting on the handlebar and body angled sideways toward the street")
+    elif mode_str == "drive":
+        pool.append("Candid side-angle lifestyle photo leaning casually beside a parked car door or seated by the passenger window watching passing street scenery")
     return random.choice(pool)
 
 
@@ -2342,34 +2392,26 @@ def _draw_world_selfie_cached(
     bg_hint = f"with {wiki_title} neighborhood atmosphere in the soft background, " if wiki_title else ""
     mode_en = {"walk": "strolling along the street", "cycle": "riding a bicycle", "drive": "out sightseeing by car"}.get(mode_str, "exploring the street")
 
+    pose_desc = _pick_fm_pose(phase, mode_str)
     if phase == "sleep" and not meal_override:
         scene_body = (
-            f"Do NOT keep the tank top from the reference photos; dress her in comfortable cozy cotton pajamas/loungewear. "
-            f"Candid realistic nighttime indoor bedroom selfie in {loc_desc or 'a cozy hotel room'}, "
-            f"she is resting propped comfortably against soft pillows ready to sleep, relaxed sleepy soft smile at camera, "
-            f"{lighting}, genuine smartphone low-light indoor photo aesthetic, sharp face focus, no text, no watermark"
+            f"{pose_desc} inside a cozy bedroom or hotel room in {loc_desc or 'the city'}, "
+            f"wearing comfortable soft cotton pajamas/loungewear, "
+            f"{lighting}, genuine smartphone low-light indoor photography aesthetic, sharp focus, no text, no watermark."
         )
     elif phase in ("breakfast", "lunch", "afternoon_tea", "dinner") and food_en:
         scene_body = (
-            f"Do NOT keep the indoor tank top or bedroom from the reference photos; dress her naturally in {outfit}. "
-            f"Candid realistic lifestyle restaurant selfie of her seated at a local table in {loc_desc or 'a local city street'}, "
-            f"with freshly served {food_en} right on the table in front of her, relaxed happy expression looking at camera ready to eat, "
-            f"{lighting}, genuine handheld phone photo aesthetic, sharp face focus, no text, no watermark"
+            f"{pose_desc} at a local diner or restaurant in {loc_desc or 'a local city street'}, "
+            f"wearing {outfit}, with freshly served {food_en} clearly visible on the table in front of her, "
+            f"{lighting}, genuine handheld smartphone photography aesthetic, sharp focus, no text, no watermark."
         )
     else:
         scene_body = (
-            f"Do NOT keep the indoor tank top or room from the reference photos; dress her naturally in {outfit}. "
-            f"Candid realistic lifestyle smartphone street selfie of her in {loc_desc or 'a lively city street'}, {mode_en}, {bg_hint}"
-            f"{lighting}, warm natural smile at camera, genuine handheld phone photo aesthetic, sharp face focus, no text, no watermark"
+            f"{pose_desc} in {loc_desc or 'a lively city street'}, {mode_en}, {bg_hint}"
+            f"wearing {outfit}, {lighting}, genuine smartphone street photography aesthetic, sharp focus, no text, no watermark."
         )
 
-    if refs:
-        prompt = (
-            "Keep the exact facial identity, eyes, nose, lips, and long dark hair with wispy bangs of the young Chinese woman in the reference photos. "
-            + scene_body
-        )
-    else:
-        prompt = "Candid realistic lifestyle selfie of a lively young Chinese woman in her early 20s. " + scene_body
+    prompt = _wrap_persona_edit_prompt(scene_body, bool(refs))
 
     _txt, img_url, _prov_used = _exec_ai_draw(prompt, provider="codex", size="1024x1024", fast_fail=True, ref_images=refs)
     if img_url:
