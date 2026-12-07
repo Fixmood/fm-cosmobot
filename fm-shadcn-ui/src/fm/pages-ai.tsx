@@ -53,19 +53,35 @@ export function ModelsPage() {
 
   if (!data) return <PageSkeleton variant='cards' />
   const families: any[] = data.families || []
-  const activeLabel = data.active_model_label || data.current_provider || '—'
+  const curProvider = String(data.current_provider || '')
+  const activeLabel = data.active_model_label || curProvider || '—'
   const geminiModels: any[] = families.find((f) => f.id === 'gemini')?.models || []
+  const codexModels: any[] = families.find((f) => f.id === 'codex')?.models || []
+  const dsModels: any[] = families.find((f) => f.id === 'deepseek')?.models || []
   const recoverGemini = geminiModels.find((m) => m.active) || geminiModels.find((m) => m.id === 'gemini-4-hydrogen') || geminiModels[0] || { provider: 'agy-acp', id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', current_effort: 'medium' }
   const recoverEffort = String(recoverGemini.current_effort || 'medium')
+  const recoverCodex = codexModels.find((m) => m.active) || codexModels[0] || { provider: 'fm-codex', id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', current_effort: 'low', efforts: ['low'] }
+  const recoverDs = dsModels.find((m) => m.active) || dsModels[0] || { provider: 'deepseek-flash', id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', current_effort: 'low', efforts: ['low'] }
 
-  const onSelect = async (provider: string, modelId: string, modelName: string, effort: string) => {
+  const pickDefaultEffort = (m: any) => {
+    const effs: string[] = m?.efforts || ['low', 'medium', 'high']
+    if (m?.current_effort && effs.includes(String(m.current_effort))) return String(m.current_effort)
+    if (effs.includes('medium')) return 'medium'
+    return effs[0] || 'medium'
+  }
+
+  const onSelect = async (provider: string, modelId: string, modelName: string, effort: string, isAlreadyActive = false) => {
     const label = `${modelName}（${effort}）`
-    if (!(await confirmAsk('切换聊天模型与强度？', `即将把 FM 切换为 ${label}。`))) return
+    if (isAlreadyActive) {
+      toast.info(`当前已在使用 ${label}`)
+      return
+    }
     const key = `${provider}:${modelId}:${effort}`
     setBusy(key)
+    const tid = toast.loading(`正在切换为 ${label}…`)
     try {
       const r: any = await fmPost('/api/v2/models/switch', { provider, model_id: modelId, effort }, 50000)
-      toast.success(r.note || `已切换至 ${label}`)
+      toast.success(r.note || `已切换至 ${label}`, { id: tid })
       if (r.restart_required) setNeedRestart(true)
       else setNeedRestart(false)
       if (provider === 'agy-acp') {
@@ -73,8 +89,45 @@ export function ModelsPage() {
       }
       await loadModels()
       void loadQuota(false)
-    } catch (e: any) { toast.error('切换失败：' + e.message) }
+    } catch (e: any) { toast.error('切换失败：' + (e?.message || String(e)), { id: tid }) }
     finally { setBusy('') }
+  }
+
+  const onSelectPoolCard = async (cardId: string) => {
+    if (busy || authBusy) return
+    if (cardId === 'agy_acc1' || cardId === 'agy_acc2') {
+      const targetId = cardId === 'agy_acc1' ? 'acc1' : 'acc2'
+      const acc = (accs?.accounts || []).find((a: any) => a.id === targetId)
+      if (acc && !acc.logged_in) {
+        toast.error(`${targetId === 'acc1' ? '1号' : '2号'}账号尚未登录，请先完成授权绑定`)
+        return
+      }
+      if (accs && accs.primary !== targetId) {
+        setAuthBusy(true)
+        try {
+          setAccs(await fmPost('/api/v2/models/accounts/select', { id: targetId }))
+          toast.success(`已设 ${acc?.name || targetId} 为主用账号`)
+        } catch (e: any) {
+          toast.error('切换账号失败：' + (e?.message || String(e)))
+          return
+        } finally {
+          setAuthBusy(false)
+        }
+      }
+      if (curProvider !== 'agy-acp' || quota?.fallback?.active) {
+        await onSelect(recoverGemini.provider || 'agy-acp', recoverGemini.id, recoverGemini.name || recoverGemini.id, recoverEffort)
+      } else if (accs && accs.primary === targetId) {
+        toast.info(`当前已使用 ${acc?.name || targetId}（${activeLabel}）`)
+      }
+      return
+    }
+    if (cardId === 'codex_plus') {
+      await onSelect('fm-codex', recoverCodex.id, recoverCodex.name || recoverCodex.id, pickDefaultEffort(recoverCodex), curProvider === 'fm-codex' && !quota?.fallback?.active)
+      return
+    }
+    if (cardId === 'api_and_search') {
+      await onSelect(recoverDs.provider || 'deepseek-flash', recoverDs.id, recoverDs.name || recoverDs.id, pickDefaultEffort(recoverDs), curProvider.startsWith('deepseek') && !quota?.fallback?.active)
+    }
   }
 
   const onRestartBot = async () => {
@@ -92,7 +145,7 @@ export function ModelsPage() {
     <div className='space-y-8'>
       <PageHeader
         title='模型切换'
-        desc='按 Gemini、DeepSeek、GPT 三大通道展示全部可用模型，点击对应强度按钮即可切换'
+        desc='点击任意模型卡片、顶部通道卡片或强度按钮即可直接热切换（免弹窗确认）'
         actions={
           <div className='flex items-center gap-2'>
             <Button
@@ -117,12 +170,21 @@ export function ModelsPage() {
           </div>
         }
       />
-      {quota?.fallback?.active && (
-        <Card className='border-amber-500/50 bg-amber-500/10'>
+      {(quota?.fallback?.active || (curProvider && curProvider !== 'agy-acp')) && (
+        <Card className={quota?.fallback?.active ? 'border-amber-500/50 bg-amber-500/10' : 'border-primary/35 bg-primary/[0.04]'}>
           <CardContent className='flex flex-wrap items-center justify-between gap-3 py-3 text-sm'>
             <div>
-              <strong>当前已自动接力至 {quota.fallback.tier || quota.fallback.target}：</strong>
-              <span>主通道额度暂用完{quota.fallback.reset_hint ? `（预计恢复：${quota.fallback.reset_hint}）` : '（具体恢复时间暂未返回）'}</span>
+              {quota?.fallback?.active ? (
+                <>
+                  <strong>当前已自动接力至 {quota.fallback.tier || quota.fallback.target}：</strong>
+                  <span>主通道触发接力{quota.fallback.reset_hint ? `（预计恢复：${quota.fallback.reset_hint}）` : '（主通道仍有额度时可直接点右侧切回）'}</span>
+                </>
+              ) : (
+                <>
+                  <strong>当前主通道为 {curProvider}（{activeLabel}）：</strong>
+                  <span>如需切回默认的 Gemini 通道，点击右侧按钮或下方任一 Gemini 卡片即可</span>
+                </>
+              )}
             </div>
             <Button
               type='button'
@@ -199,16 +261,34 @@ export function ModelsPage() {
       )}
       {quota && Array.isArray(quota.account_cards) && quota.account_cards.length > 0 && (
         <div className='grid gap-3 md:grid-cols-2 xl:grid-cols-4'>
-          {quota.account_cards.map((card: any) => (
-            <Card key={card.id} className={cn('fm-card-elevated', card.is_current && 'border-primary/70 bg-primary/[0.03] ring-1 ring-primary/25')}>
+          {quota.account_cards.map((card: any) => {
+            const isFbCodex = Boolean(quota?.fallback?.active && String(quota?.fallback?.target || '').toLowerCase().includes('codex'))
+            const isCardCurrent =
+              card.id === 'codex_plus'
+                ? (curProvider === 'fm-codex' || isFbCodex)
+                : card.id === 'api_and_search'
+                  ? curProvider.startsWith('deepseek')
+                  : (curProvider === 'agy-acp' && !isFbCodex && Boolean(card.is_current))
+            return (
+            <Card
+              key={card.id}
+              onClick={() => onSelectPoolCard(card.id)}
+              title='点击切换到此通道'
+              className={cn(
+                'fm-card-elevated cursor-pointer transition hover:border-primary/60',
+                isCardCurrent && 'border-primary/70 bg-primary/[0.03] ring-1 ring-primary/25'
+              )}
+            >
               <CardHeader className='flex flex-row items-start justify-between gap-2 pb-2'>
                 <div className='min-w-0 space-y-0.5'>
                   <CardTitle className='truncate text-sm font-semibold'>{card.title}</CardTitle>
                   <p className='truncate text-[11px] text-muted-foreground'>{card.subtitle}</p>
                 </div>
                 <div className='flex shrink-0 items-center gap-1'>
-                  {card.is_current && (
+                  {isCardCurrent ? (
                     <Badge className='bg-emerald-500 text-white hover:bg-emerald-500 text-[10px] px-1.5 py-0'>当前</Badge>
+                  ) : (
+                    <Badge variant='outline' className='text-[10px] px-1.5 py-0 text-muted-foreground'>点击切换</Badge>
                   )}
                   <Badge variant='secondary' className='font-mono text-[10px] px-1.5 py-0'>{card.tier}</Badge>
                 </div>
@@ -245,7 +325,8 @@ export function ModelsPage() {
                 </div>
               </CardContent>
             </Card>
-          ))}
+            )
+          })}
         </div>
       )}
       {needRestart && (
@@ -275,8 +356,18 @@ export function ModelsPage() {
               const active = !!m.active
               const curEffort = String(m.current_effort || '')
               const effs: string[] = m.efforts || ['low', 'medium', 'high']
+              const cardEffort = pickDefaultEffort(m)
+              const cardBusy = busy.startsWith(`${m.provider}:${m.id}:`)
               return (
-                <Card key={m.id} className={cn('fm-card-elevated', active && 'border-primary/75 bg-primary/[0.03] ring-1 ring-primary/40')}>
+                <Card
+                  key={m.id}
+                  onClick={() => { if (!busy) onSelect(m.provider, m.id, m.name, cardEffort, active && curEffort === cardEffort) }}
+                  className={cn(
+                    'fm-card-elevated cursor-pointer transition hover:border-primary/60',
+                    active && 'border-primary/75 bg-primary/[0.03] ring-1 ring-primary/40',
+                    busy && !cardBusy && 'opacity-75'
+                  )}
+                >
                   <CardHeader className='flex flex-row items-start justify-between pb-3'>
                     <div className='flex items-center gap-3 min-w-0'>
                       <div className={cn('flex size-9 shrink-0 items-center justify-center rounded-lg border', active ? 'bg-primary text-primary-foreground' : 'bg-muted')}>
@@ -287,15 +378,17 @@ export function ModelsPage() {
                         <CardDescription className='truncate font-mono text-xs'>{m.id} · {m.desc}</CardDescription>
                       </div>
                     </div>
-                    {active ? (
+                    {cardBusy ? (
+                      <Badge className='shrink-0'>切换中…</Badge>
+                    ) : active ? (
                       <Badge className='shrink-0'><Check className='mr-1 size-3' />使用中{curEffort ? ` · ${curEffort}` : ''}</Badge>
                     ) : (
-                      <Badge variant='outline' className='shrink-0 text-muted-foreground'>待选</Badge>
+                      <Badge variant='outline' className='shrink-0 text-muted-foreground hover:border-primary/60'>点击切换 ({cardEffort})</Badge>
                     )}
                   </CardHeader>
                   <CardContent className='pt-0'>
                     <div className='flex flex-wrap items-center justify-between gap-2 border-t pt-3'>
-                      <span className='text-xs text-muted-foreground'>可用强度</span>
+                      <span className='text-xs text-muted-foreground'>可用强度（点击直切）</span>
                       <div className='flex flex-wrap items-center gap-1.5'>
                         {effs.map((ef) => {
                           const picked = active && curEffort === ef
@@ -303,7 +396,7 @@ export function ModelsPage() {
                           return (
                             <Button key={ef} type='button' size='sm' variant={picked ? 'default' : 'outline'}
                               disabled={!!busy} className='h-7 px-2.5 font-mono text-xs'
-                              onClick={() => onSelect(m.provider, m.id, m.name, ef)}>
+                              onClick={(e) => { e.stopPropagation(); onSelect(m.provider, m.id, m.name, ef, picked) }}>
                               {isBusy ? '切换中…' : ef}
                             </Button>
                           )
