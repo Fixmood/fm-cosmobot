@@ -1729,7 +1729,7 @@ def _exec_qzone_publish(
         # Always enforce backend-controlled pose & outfit for auto Qzone posts so LLM never repeats one pose
         if source == "auto" or not scene_en or not re.search(r"[a-zA-Z]{4,}", scene_en):
             scene_en = (
-                f"{pose_cur}, {env_hint}, wearing {outfit}, {lighting}, "
+                f"{pose_cur}. Setting: {env_hint}, wearing {outfit}, {lighting}, "
                 "genuine daily-life smartphone photography aesthetic, sharp focus, no text, no watermark."
             )
         full_prompt = _wrap_persona_edit_prompt(scene_en, bool(refs))
@@ -2083,24 +2083,28 @@ _PERSONA_REF_DIR = Path("/opt/fm-agy-bridge/assets/fm_persona_refs")
 _PERSONA_REF_NAMES = ("ref_1.jpg", "ref_4.jpg", "ref_3.jpg")
 
 
-def _load_persona_ref_images() -> list[tuple[str, bytes]]:
-    refs: list[tuple[str, bytes]] = []
+def _load_persona_ref_images(single: bool = True) -> list[tuple[str, bytes]]:
+    import random
+    pool: list[tuple[str, bytes]] = []
     try:
         if not _PERSONA_REF_DIR.is_dir():
-            return refs
+            return pool
         for fn in _PERSONA_REF_NAMES:
             fp = _PERSONA_REF_DIR / fn
             if fp.is_file():
-                refs.append((fn, fp.read_bytes()))
-        if not refs:
+                pool.append((fn, fp.read_bytes()))
+        if not pool:
             for fp in sorted(_PERSONA_REF_DIR.iterdir()):
                 if fp.is_file() and fp.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"):
-                    refs.append((fp.name, fp.read_bytes()))
-                    if len(refs) >= 3:
+                    pool.append((fp.name, fp.read_bytes()))
+                    if len(pool) >= 3:
                         break
     except Exception:
         pass
-    return refs
+    if single and pool:
+        # Passing 1 randomly chosen ref instead of 3 tight close-ups frees /images/edits to zoom out into full-body/side/crouching shots
+        return [random.choice(pool)]
+    return pool
 
 
 def _pick_fm_outfit(loc_desc: str = "", mode_str: str = "walk") -> str:
@@ -2137,12 +2141,6 @@ def _pick_fm_outfit(loc_desc: str = "", mode_str: str = "walk") -> str:
     return random.choice(pool)
 
 
-_PERSONA_EDIT_PREFIX = (
-    "Keep ONLY the facial identity, eyes, nose, lips, and long dark hair with wispy bangs of the young Chinese woman from the reference photos. "
-    "Do NOT copy the close-up front-facing arm-out selfie pose or indoor tank top/bedroom from the references. "
-    "NEVER depict a back view or backward head-turn over the shoulder; keep her torso and face oriented naturally forward or 45-degree front-three-quarter toward the camera. "
-    "Follow this exact scene and pose: "
-)
 _POSE_HIST_LOCK = threading.Lock()
 _POSE_HISTORY: dict[str, list[int]] = {}
 
@@ -2164,40 +2162,48 @@ def _bj_lighting_hint(hhmm: int | None = None) -> tuple[str, str]:
 
 def _wrap_persona_edit_prompt(scene_body: str, has_refs: bool) -> str:
     if has_refs:
-        return _PERSONA_EDIT_PREFIX + scene_body
+        # Put the framing/shot-distance/pose sentence FIRST so it overrides the reference image's tight close-up framing!
+        return (
+            f"{scene_body} "
+            "Identity rule: Keep ONLY the facial features and long dark hair with wispy bangs of the young Chinese woman from the reference image, "
+            "completely zooming out/re-framing to match the exact shot distance, full-body/mid-shot framing, body pose, and eye gaze direction described above (do NOT copy the reference close-up crop or bedroom tank top, and never generate a twisted backward head over the back)."
+        )
     return "Candid realistic lifestyle photograph of a lively young Chinese woman in her early 20s. " + scene_body
 
 
 def _pick_fm_pose(phase: str = "explore", mode_str: str = "walk") -> str:
-    """随机挑选多样化的正面/斜前方他拍与坐姿（严禁背影扭头，且避开连续重复动作）。"""
+    """高反差百变景别与姿势池（全身/七分身/俯拍/侧看风景/蹲姿/比耶/喝饮品低头等，严禁千篇一律大头看镜头与背影拧头）。"""
     import random
 
     if phase == "sleep":
         pool = [
-            "Front-three-quarter nighttime bedroom candid photo propped comfortably against soft pillows under a cozy duvet glancing relaxedly at her phone with warm lamp glow",
-            "Relaxed indoor night photo sitting cross-legged facing forward on the bed hugging a plush pillow with hair slightly tousled and a soft sleepy smile",
-            "Candid quiet bedtime medium photo sitting comfortably at the bedside resting her chin in one hand holding a warm mug, relaxed natural posture",
+            "MEDIUM-WIDE INDOOR BEDROOM PHOTO (waist-to-knees visible, zoomed out): she is sitting cross-legged on a cozy bed hugging a plush cushion against the headboard, looking down relaxedly at her smartphone in warm bedside lamp light",
+            "CANDID SLEEPY BEDTIME SHOT: resting propped comfortably sideways on soft pillows under a fluffy quilt, one cheek nestled on her hand looking lazily off-camera toward the warm night lamp",
+            "RELAXED MEDIUM BEDROOM PHOTO: sitting on the edge of the bed stretching one arm lazily while holding a warm ceramic mug of water in the other hand, soft sleepy expression",
         ]
     elif phase in ("breakfast", "lunch", "afternoon_tea", "dinner"):
         pool = [
-            "Across-the-table third-person dining photo taken by a friend sitting opposite her, medium shot facing forward as she happily picks up chopsticks over the dishes",
-            "Candid front-three-quarter restaurant lifestyle photo sitting by the window resting her cheek lightly on one hand smiling beside the freshly served dishes",
-            "Medium candid dining table photo facing forward holding a warm ceramic bowl or teacup with both hands at chest height, relaxed genuine smile",
-            "Elevated diagonal across-the-table lifestyle shot at a cozy local diner, she is leaning forward playfully smiling over the freshly served plates",
+            "ACROSS-THE-TABLE MEDIUM-WIDE DINING SHOT (showing full table spread and waist-up): she leans forward excitedly holding up chopsticks or a spoon about to taste the freshly served dish, eyes smiling happily at the food rather than staring blankly at camera",
+            "CANDID CAFE TABLE LOW-GAZE SHOT (medium framing): sitting casually by a restaurant window using a straw to sip a warm drink or teacup, looking down thoughtfully at the dishes on the wooden table",
+            "PLAYFUL INTERACTIVE DINING PHOTO (medium waist-up): lifting a small bowl or local delicacy slightly toward the camera to show it off with a bright grin",
+            "SIDE-THREE-QUARTER WINDOW SEAT SHOT (waist-to-knees visible): lounging sideways against a diner booth backrest resting her chin in her palm looking out the window while warm steaming dishes sit on the table",
         ]
     else:
         pool = [
-            "Front-facing medium candid street photograph captured while walking naturally toward the camera on a sidewalk, hair tucked lightly behind one ear, relaxed warm smile",
-            "Natural waist-up outdoor lifestyle photo standing relaxed at a 45-degree front-three-quarter angle beside a street railing or shopfront holding a warm takeaway coffee cup",
-            "Candid front-three-quarter full-to-waist outdoor photo sitting casually on a wooden park bench or stone steps with hands resting on her lap, smiling toward camera",
-            "Casual three-quarter indoor mirror photograph inside a cozy cafe corner or boutique glass storefront showing her outfit and relaxed standing posture",
-            "Medium front-angle lifestyle snapshot pausing near a lively sidewalk stall holding a cup of iced milk tea in both hands with a bright natural expression",
-            "Natural front-three-quarter medium portrait leaning comfortably with her shoulder against a sunlit wall or railing, looking cheerfully toward the camera with gentle breeze in her hair",
+            "WIDE FULL-BODY PHOTOGRAPH from head to shoes (the woman occupies ~40% of the vertical frame, full legs and sneakers clearly visible): walking briskly across a wide sunlit pavement carrying a canvas tote bag, eyes looking naturally ahead down the street rather than staring at the camera",
+            "LOW-ANGLE FULL-BODY CANDID PHOTOGRAPH (head to shoes visible, ~45% of frame): crouching playfully down beside a street curb or flower planter gently reaching a hand toward a street cat or blooming flowers, looking down with a genuine soft smile",
+            "THREE-QUARTER TO FULL-BODY PLAYFUL STREET PHOTO (head to mid-calf visible, zoomed out): pausing mid-step on the sidewalk making a cute two-finger peace sign near her cheek with a cheerful bright grin toward camera",
+            "MEDIUM-WIDE PURE SIDE-PROFILE SCENIC SHOT (waist-to-knees visible): standing sideways leaning both forearms on a riverside or street railing, turning her face in clear side profile gazing peacefully out at the distant scenery and sky (eyes NOT looking at camera)",
+            "WIDE SEATED FULL-BODY PHOTOGRAPH from head to shoes (~45% of frame): sitting relaxed on a wooden park bench or stone cafe steps with legs casually angled, looking down at her smartphone in both hands",
+            "FULL-LENGTH MIRROR OUTFIT SELFIE inside a stylish cafe corner or glass shopfront doorway, showing her complete outfit from head to shoes in the mirror as she holds her smartphone at chest level",
+            "CANDID MEDIUM WAIST-UP SUNLIGHT SHOT (zoomed out to waist): raising one hand casually above her brow to shield her eyes from warm sunlight, laughing candidly with shoulders angled naturally",
+            "WIDE FULL-BODY LEANING STREET SHOT (head to shoes, ~40% of frame): leaning comfortably with one shoulder against a brick wall or lamppost, hands tucked into coat pockets with one foot crossed over the other looking casually down the street",
+            "LIVELY MEDIUM INTERACTIVE WALKING PHOTO (waist-up, slight wide angle): holding out a freshly bought street snack or warm cup of roasted milk tea toward the viewer as if sharing, playful candid expression",
         ]
         if mode_str == "cycle":
-            pool.append("Front-three-quarter outdoor street photo standing beside a parked city bicycle facing forward with one hand resting lightly on the handlebar")
+            pool.append("WIDE FULL-BODY STREET PHOTO (head to shoes, ~45% of frame): standing casually beside a parked city bicycle with one hand on the handlebar and one foot resting forward, looking warmly down the street")
         elif mode_str == "drive":
-            pool.append("Candid front-angle passenger-seat lifestyle photo inside a car resting one elbow near the window looking cheerfully at the camera")
+            pool.append("MEDIUM PASSENGER-SEAT LIFESTYLE PHOTO: leaning one elbow against the open car window resting her chin on her hand looking out at passing city lights and street trees")
 
     key = phase if phase in ("sleep", "breakfast", "lunch", "afternoon_tea", "dinner") else "explore"
     with _POSE_HIST_LOCK:
@@ -2207,7 +2213,7 @@ def _pick_fm_pose(phase: str = "explore", mode_str: str = "walk") -> str:
             used = used[-1:] if len(pool) > 1 else []
             avail = [i for i in range(len(pool)) if i not in used]
         pick = random.choice(avail)
-        used = (used + [pick])[-max(1, min(4, len(pool) - 1)):]
+        used = (used + [pick])[-max(1, min(6, len(pool) - 1)):]
         _POSE_HISTORY[key] = used
     return pool[pick]
 
