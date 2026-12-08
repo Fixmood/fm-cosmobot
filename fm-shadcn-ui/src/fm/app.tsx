@@ -51,7 +51,7 @@ class PageErrorBoundary extends Component<
   }
 }
 
-/* ── 导航定义 ── */
+/* ── 导航定义（12 项围绕 FM Bot 精简结构） ── */
 export type NavItem = { key: string; title: string; icon: any }
 export const NAV: { label: string; items: NavItem[] }[] = [
   { label: '工作台', items: [
@@ -60,31 +60,77 @@ export const NAV: { label: string; items: NavItem[] }[] = [
     { key: 'history', title: '历史消息', icon: History },
     { key: 'report', title: '群日报', icon: FileText },
   ] },
-  { label: 'AI 与拟人', items: [
+  { label: 'Agent 大脑', items: [
     { key: 'skills', title: '技能与盯梢', icon: Sparkles },
-    { key: 'models', title: '模型切换', icon: Cpu },
-    { key: 'humanlike', title: '拟人模式', icon: Sparkles },
-    { key: 'plugins', title: '插件开关', icon: Puzzle },
-    { key: 'memory', title: '人设与记忆', icon: Brain },
+    { key: 'models', title: '模型与额度', icon: Cpu },
+    { key: 'brain', title: '拟人与记忆', icon: Brain },
   ] },
-  { label: '群与内容', items: [
-    { key: 'groups', title: '群与房间', icon: Users },
-    { key: 'library', title: '文库与赛文', icon: BookOpen },
-    { key: 'typing', title: '跟打与番茄', icon: Trophy },
-    { key: 'members', title: '群友档案', icon: UserRound },
+  { label: '群组与拓展', items: [
+    { key: 'groups_hub', title: '群与群友', icon: Users },
+    { key: 'typing_hub', title: '文库与跟打', icon: Trophy },
+    { key: 'explore', title: '冲浪与足迹', icon: Compass },
   ] },
-  { label: '系统', items: [
-    { key: 'qq', title: 'QQ 连接', icon: QrCode },
-    { key: 'douyin', title: '抖音连接', icon: Video },
-    { key: 'bili', title: 'B站冲浪', icon: Tv },
-    { key: 'world', title: '世界足迹', icon: Compass },
-    { key: 'config', title: '配置中心', icon: Settings },
-    { key: 'ops', title: '日志与运维', icon: Activity },
-    { key: 'proxy', title: '代理节点', icon: Globe },
-    { key: 'security', title: '安全与定时', icon: ShieldCheck },
+  { label: '通道与运维', items: [
+    { key: 'channels', title: '通道与开关', icon: QrCode },
+    { key: 'sys_ops', title: '系统与运维', icon: Settings },
   ] },
 ]
 const ALL_ITEMS = NAV.flatMap((g) => g.items)
+
+const NAV_ALIAS: Record<string, string> = {
+  fmbot: 'skills',
+  humanlike: 'brain',
+  memory: 'brain',
+  groups: 'groups_hub',
+  members: 'groups_hub',
+  library: 'typing_hub',
+  typing: 'typing_hub',
+  bili: 'explore',
+  douyin: 'explore',
+  world: 'explore',
+  qq: 'channels',
+  plugins: 'channels',
+  ops: 'sys_ops',
+  proxy: 'sys_ops',
+  config: 'sys_ops',
+  security: 'sys_ops',
+}
+
+const SUB_TITLE: Record<string, string> = {
+  humanlike: '拟人模式',
+  memory: '人设与记忆',
+  groups: '群与房间',
+  members: '群友档案',
+  library: '文库与赛文',
+  typing: '跟打与番茄',
+  bili: 'B站冲浪',
+  douyin: '抖音连接',
+  world: '世界足迹',
+  qq: 'QQ 连接',
+  plugins: '策略开关',
+  ops: '日志与运维',
+  proxy: '代理节点',
+  config: '配置中心',
+  security: '安全与定时',
+}
+
+const CMD_SUB_ITEMS: NavItem[] = [
+  { key: 'humanlike', title: '拟人模式', icon: Sparkles },
+  { key: 'memory', title: '人设与记忆', icon: Brain },
+  { key: 'groups', title: '群与房间', icon: Users },
+  { key: 'members', title: '群友档案', icon: UserRound },
+  { key: 'library', title: '文库与赛文', icon: BookOpen },
+  { key: 'typing', title: '跟打与番茄', icon: Trophy },
+  { key: 'bili', title: 'B站冲浪', icon: Tv },
+  { key: 'douyin', title: '抖音连接', icon: Video },
+  { key: 'world', title: '世界足迹', icon: Compass },
+  { key: 'qq', title: 'QQ 连接', icon: QrCode },
+  { key: 'plugins', title: '策略开关', icon: Puzzle },
+  { key: 'ops', title: '日志与运维', icon: Activity },
+  { key: 'proxy', title: '代理节点', icon: Globe },
+  { key: 'config', title: '配置中心', icon: Settings },
+  { key: 'security', title: '安全与定时', icon: ShieldCheck },
+]
 
 /* ── 全局确认框 ── */
 type ConfirmReq = { title: string; desc?: string; danger?: boolean; resolve: (v: boolean) => void }
@@ -103,14 +149,14 @@ export function QQAvatar({ id, name, group, className }: { id?: any; name?: stri
   return (
     <Avatar className={cn('size-8 shrink-0', group ? 'rounded-lg' : 'rounded-full', className)}>
       {url ? <AvatarImage src={url} referrerPolicy='no-referrer' alt={ch} className='object-cover' /> : null}
-      <AvatarFallback className={cn('text-xs font-semibold', group ? 'rounded-lg' : 'rounded-full')}>{ch}</AvatarFallback>
+      <AvatarFallback className='bg-primary/10 text-xs font-semibold text-primary'>{ch}</AvatarFallback>
     </Avatar>
   )
 }
 
 export function PageHeader({ title, desc, actions }: { title: string; desc?: ReactNode; actions?: ReactNode }) {
   return (
-    <div className='mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-border/60 pb-4'>
+    <div className='fm-page-header mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-border/60 pb-4'>
       <div className='min-w-0'>
         <h1 className='text-2xl font-bold tracking-tight text-foreground'>{title}</h1>
         {desc ? <p className='mt-1.5 text-sm text-muted-foreground'>{desc}</p> : null}
@@ -137,27 +183,24 @@ export function PageSkeleton({ variant = 'cards' }: { variant?: 'overview' | 'ca
   }
   if (variant === 'chat') {
     return (
-      <div className='grid h-[calc(100svh-8.5rem)] min-h-[540px] grid-cols-1 overflow-hidden rounded-xl border bg-card animate-pulse md:grid-cols-[270px_1fr]'>
-        <div className='border-r bg-muted/20 p-3 space-y-3'>
-          <div className='h-8 rounded-lg bg-muted/70' />
-          <div className='h-8 rounded-lg bg-muted/50' />
-          {Array.from({ length: 6 }).map((_, i) => <div key={i} className='h-12 rounded-lg bg-muted/40' />)}
-        </div>
-        <div className='p-6 space-y-4'>
-          <div className='h-10 w-48 rounded-xl bg-muted/50' />
-          <div className='ml-auto h-14 w-72 rounded-2xl bg-primary/15' />
-          <div className='h-16 w-80 rounded-2xl bg-muted/50' />
-        </div>
+      <div className='grid h-[calc(100vh-11rem)] gap-4 lg:grid-cols-12 animate-pulse'>
+        <div className='rounded-xl border bg-card/70 lg:col-span-4' />
+        <div className='rounded-xl border bg-card/70 lg:col-span-8' />
+      </div>
+    )
+  }
+  if (variant === 'table') {
+    return (
+      <div className='space-y-4 animate-pulse'>
+        <div className='h-14 rounded-xl border bg-card/70' />
+        <div className='h-80 rounded-xl border bg-card/70' />
       </div>
     )
   }
   return (
-    <div className='space-y-6 animate-pulse'>
-      <div className='h-14 w-64 rounded-xl bg-muted/60' />
-      <div className={cn('grid gap-4', variant === 'table' ? 'grid-cols-1' : 'md:grid-cols-2')}>
-        {Array.from({ length: variant === 'table' ? 5 : 4 }).map((_, i) => (
-          <div key={i} className={cn('rounded-xl border bg-card/70', variant === 'table' ? 'h-14' : 'h-32')} />
-        ))}
+    <div className='space-y-4 animate-pulse'>
+      <div className='grid gap-4 md:grid-cols-2 lg:grid-cols-3'>
+        {Array.from({ length: 6 }).map((_, i) => <div key={i} className='h-36 rounded-xl border bg-card/70' />)}
       </div>
     </div>
   )
@@ -178,7 +221,7 @@ export function Empty({ children }: { children: ReactNode }) {
 function useHashRoute() {
   const read = () => {
     const k = (window.location.hash || '#/overview').replace(/^#\/?/, '').split(/[/?]/)[0]
-    return ALL_ITEMS.some((i) => i.key === k) ? k : 'overview'
+    return PAGES[k] ? k : 'overview'
   }
   const [route, setRoute] = useState(read)
   useEffect(() => {
@@ -193,6 +236,7 @@ export const go = (key: string) => { window.location.hash = '#/' + key }
 /* ── 主应用 ── */
 export function FmApp() {
   const route = useHashRoute()
+  const navKey = NAV_ALIAS[route] || route
   const [dark, setDark] = useState(() => localStorage.getItem('fm-v6-theme') === 'dark')
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('fm-v6-sidebar') === '1')
   const [online, setOnline] = useState(true)
@@ -239,13 +283,14 @@ export function FmApp() {
   }
 
   const Page = PAGES[route] || PAGES.overview
-  const current = ALL_ITEMS.find((i) => i.key === route)
-  const currentGroup = NAV.find((g) => g.items.some((i) => i.key === route))
+  const current = ALL_ITEMS.find((i) => i.key === navKey)
+  const currentGroup = NAV.find((g) => g.items.some((i) => i.key === navKey))
+  const subTitle = SUB_TITLE[route]
 
   return (
     <div className='flex min-h-svh w-full bg-sidebar'>
       {/* 侧边栏 */}
-      <aside className={cn('sticky top-0 hidden h-svh shrink-0 flex-col border-r border-sidebar-border/60 transition-[width] duration-200 md:flex', collapsed ? 'w-[68px]' : 'w-60')}>
+      <aside className={cn('sticky top-0 hidden h-svh shrink-0 flex-col border-r border-sidebar-border/60 transition-[width] duration-200 md:flex', collapsed ? 'w-[68px]' : 'w-58')}>
         <div className={cn('flex h-14 items-center gap-2.5 border-b border-sidebar-border/50 px-3.5', collapsed && 'justify-center px-2')}>
           <div className='flex size-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary via-indigo-500 to-violet-600 text-[11px] font-extrabold tracking-tight text-white shadow-sm shadow-primary/25'>
             FM
@@ -253,7 +298,7 @@ export function FmApp() {
           {!collapsed && (
             <div className='min-w-0 flex-1 leading-tight'>
               <div className='truncate text-sm font-semibold tracking-tight'>FM Studio</div>
-              <div className='truncate text-[10px] font-medium tracking-wider text-muted-foreground uppercase'>Agent Console</div>
+              <div className='truncate text-[10px] font-medium tracking-wider text-muted-foreground uppercase'>FMBot Agent</div>
             </div>
           )}
         </div>
@@ -266,11 +311,11 @@ export function FmApp() {
               <div className='space-y-0.5'>
                 {g.items.map((it) => {
                   const Icon = it.icon
-                  const active = it.key === route
+                  const active = it.key === navKey
                   return (
                     <a key={it.key} href={'#/' + it.key} title={collapsed ? it.title : undefined}
                       className={cn(
-                        'group relative flex h-8.5 items-center gap-2.5 rounded-lg px-2.5 text-[13px] transition-all',
+                        'group relative flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[13px] transition-all',
                         collapsed && 'justify-center px-0',
                         active
                           ? 'bg-primary/10 font-semibold text-primary shadow-2xs ring-1 ring-primary/20'
@@ -303,7 +348,7 @@ export function FmApp() {
                       {online ? '在线' : '离线'}
                     </span>
                   </div>
-                  <div className='truncate font-mono text-[10px] text-muted-foreground'>{activeModel || 'Control Plane'}</div>
+                  <div className='truncate font-mono text-[10px] text-muted-foreground'>{activeModel || 'Autonomous Core'}</div>
                 </div>
                 <Button variant='ghost' size='icon' className='size-7 shrink-0 text-muted-foreground hover:text-destructive' onClick={logout} title='退出登录'>
                   <LogOut className='size-3.5' />
@@ -326,6 +371,12 @@ export function FmApp() {
               <span className='hidden text-muted-foreground sm:inline'>{currentGroup?.label || 'FM Studio'}</span>
               <span className='hidden text-muted-foreground/40 sm:inline'>/</span>
               <span className='font-semibold text-foreground'>{current?.title}</span>
+              {subTitle && (
+                <>
+                  <span className='text-muted-foreground/40'>/</span>
+                  <span className='text-xs text-muted-foreground'>{subTitle}</span>
+                </>
+              )}
             </div>
             <div className='ml-auto flex items-center gap-2'>
               <Button variant='outline' size='sm' className='h-8 w-40 justify-start gap-2 rounded-lg border-border/80 bg-muted/35 text-muted-foreground hover:bg-muted/60 sm:w-56' onClick={() => setCmdOpen(true)}>
@@ -340,10 +391,10 @@ export function FmApp() {
           {/* 移动端导航 */}
           <div className='flex gap-1.5 overflow-x-auto border-b px-3 py-2 no-scrollbar md:hidden'>
             {ALL_ITEMS.map((it) => (
-              <a key={it.key} href={'#/' + it.key} className={cn('shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors', it.key === route ? 'bg-primary text-primary-foreground shadow-2xs' : 'text-muted-foreground hover:bg-muted')}>{it.title}</a>
+              <a key={it.key} href={'#/' + it.key} className={cn('shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors', it.key === navKey ? 'bg-primary text-primary-foreground shadow-2xs' : 'text-muted-foreground hover:bg-muted')}>{it.title}</a>
             ))}
           </div>
-          <div key={route} className='fm-page-enter flex-1 px-4 py-6 md:px-8'>
+          <div key={navKey} className='fm-page-enter flex-1 px-4 py-6 md:px-8'>
             <PageErrorBoundary resetKey={route} onBack={() => go('overview')}><Page /></PageErrorBoundary>
           </div>
         </main>
@@ -351,7 +402,7 @@ export function FmApp() {
 
       {/* ⌘K 命令面板 */}
       <CommandDialog open={cmdOpen} onOpenChange={setCmdOpen}>
-        <CommandInput placeholder='搜索页面…' />
+        <CommandInput placeholder='搜索页面或功能子页…' />
         <CommandList>
           <CommandEmpty>没有匹配结果</CommandEmpty>
           {NAV.map((g) => (
@@ -366,6 +417,16 @@ export function FmApp() {
               })}
             </CommandGroup>
           ))}
+          <CommandGroup heading='快捷直达'>
+            {CMD_SUB_ITEMS.map((it) => {
+              const Icon = it.icon
+              return (
+                <CommandItem key={it.key} value={it.title + ' ' + it.key} onSelect={() => { setCmdOpen(false); go(it.key) }}>
+                  <Icon className='size-4' /><span>{it.title}</span>
+                </CommandItem>
+              )
+            })}
+          </CommandGroup>
         </CommandList>
       </CommandDialog>
 

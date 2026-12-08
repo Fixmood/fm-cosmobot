@@ -72,7 +72,7 @@ export function OverviewPage() {
   const [activeMsg, setActiveMsg] = useState<any>(null)
 
   const load = useCallback(async () => {
-    const [mod, hl, grp, msgs, aMsg, aLat, lb, quota, world] = await Promise.all([
+    const [mod, hl, grp, msgs, aMsg, aLat, lb, fmbot] = await Promise.all([
       fmGet('/api/v2/models').catch(() => ({})),
       fmGet('/api/v2/humanlike').catch(() => ({ scopes: [] })),
       fmGet('/api/v2/groups').catch(() => ({ items: [] })),
@@ -80,13 +80,14 @@ export function OverviewPage() {
       fmGet('/api/v2/analytics/messages?days=7').catch(() => ({ daily: [] })),
       fmGet('/api/v2/analytics/latency?days=7').catch(() => ({ ms: {}, histogram: [] })),
       fmGet('/api/v2/members/leaderboard?days=7&limit=6').catch(() => ({})),
-      fmGet('/api/v2/models/quota', 6000).catch(() => null),
-      fmGet('/api/v2/world/status', 5000).catch(() => null),
+      fmGet('/api/v2/fmbot/overview', 4000).catch(() => null),
     ])
     const groups = grp.items || grp.groups || []
     const groupMap: Record<string, string> = {}
     groups.forEach((g: any) => { if (g.group_id != null) groupMap[String(g.group_id)] = g.name || String(g.group_id) })
-    setData({ mod, hl, groups, groupMap, msgs, aMsg, aLat, lb, quota, world })
+    setData({ mod, hl, groups, groupMap, msgs, aMsg, aLat, lb, quota: null, world: null, fmbot })
+    fmGet('/api/v2/models/quota', 6000).then((q) => setData((prev: any) => (prev ? { ...prev, quota: q } : prev))).catch(() => {})
+    fmGet('/api/v2/world/state', 5000).then((w) => setData((prev: any) => (prev ? { ...prev, world: w } : prev))).catch(() => {})
   }, [])
 
   useEffect(() => { load() }, [load])
@@ -125,7 +126,7 @@ export function OverviewPage() {
           <span className='inline-flex flex-wrap items-center gap-2'>
             <span className='inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-600 dark:text-emerald-400'>
               <span className='size-1.5 rounded-full bg-emerald-500 animate-pulse' />
-              控制平面运行中
+              FMBot 在线 · {((data.fmbot?.builtin_skills || []).length || 38)} 项原生能力
             </span>
             <span>· 7 日中位延迟 {fmtMs(p50)}</span>
           </span>
@@ -187,7 +188,7 @@ export function OverviewPage() {
           </div>
 
           <div className='flex items-center gap-2'>
-            <Button variant='outline' size='sm' className='h-8 text-xs' onClick={() => go('plugins')}>插件热开关</Button>
+            <Button variant='outline' size='sm' className='h-8 text-xs' onClick={() => go('skills')}>技能与盯梢</Button>
             <Button variant='outline' size='sm' className='h-8 text-xs' onClick={() => go('chat')}>实时聊天</Button>
           </div>
         </CardContent>

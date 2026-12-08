@@ -2902,6 +2902,7 @@ class Api(BaseHTTPRequestHandler):
                             "health": f_h.result(),
                             "config": f_c.result(),
                             "skills": (f_s.result().get("skills") or []),
+                            "builtin_skills": (f_s.result().get("builtin_skills") or []),
                             "goals": (f_g.result().get("goals") or []),
                             "approvals": (f_a.result().get("approvals") or []),
                             "traces": (f_t.result().get("traces") or []),

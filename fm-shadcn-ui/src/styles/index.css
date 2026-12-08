@@ -111,3 +111,7 @@
   background-image: radial-gradient(color-mix(in oklab, var(--border) 65%, transparent) 1px, transparent 1px);
   background-size: 18px 18px;
 }
+
+[data-fm-embedded='true'] .fm-page-header {
+  display: none;
+}

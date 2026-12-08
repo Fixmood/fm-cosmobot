@@ -1,9 +1,8 @@
 import type { ComponentType } from 'react'
 import { ChatPage, HistoryPage, OverviewPage, ReportPage } from './pages-workspace'
-import { HumanlikePage, MemoryPage, ModelsPage, PluginsPage } from './pages-ai'
-import { GroupsPage, LibraryPage, MembersPage, TypingPage } from './pages-hub'
+import { ModelsPage } from './pages-ai'
 import { FmbotPage } from './pages-fmbot'
-import { BiliPage, ConfigPage, DouyinPage, OpsPage, ProxyPage, QQPage, SecurityPage, WorldPage } from './pages-sys'
+import { BrainPage, ChannelsPage, ExplorePage, GroupsHubPage, SysOpsPage, TypingHubPage } from './pages-sections'
 
 export const PAGES: Record<string, ComponentType> = {
   overview: OverviewPage,
@@ -13,19 +12,25 @@ export const PAGES: Record<string, ComponentType> = {
   skills: FmbotPage,
   fmbot: FmbotPage,
   models: ModelsPage,
-  humanlike: HumanlikePage,
-  plugins: PluginsPage,
-  memory: MemoryPage,
-  groups: GroupsPage,
-  library: LibraryPage,
-  typing: TypingPage,
-  members: MembersPage,
-  qq: QQPage,
-  douyin: DouyinPage,
-  bili: BiliPage,
-  world: WorldPage,
-  config: ConfigPage,
-  ops: OpsPage,
-  proxy: ProxyPage,
-  security: SecurityPage,
+  brain: BrainPage,
+  humanlike: BrainPage,
+  memory: BrainPage,
+  groups_hub: GroupsHubPage,
+  groups: GroupsHubPage,
+  members: GroupsHubPage,
+  typing_hub: TypingHubPage,
+  library: TypingHubPage,
+  typing: TypingHubPage,
+  explore: ExplorePage,
+  bili: ExplorePage,
+  douyin: ExplorePage,
+  world: ExplorePage,
+  channels: ChannelsPage,
+  qq: ChannelsPage,
+  plugins: ChannelsPage,
+  sys_ops: SysOpsPage,
+  ops: SysOpsPage,
+  proxy: SysOpsPage,
+  config: SysOpsPage,
+  security: SysOpsPage,
 }
