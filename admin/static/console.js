@@ -1360,6 +1360,7 @@ const NAV = [
   {
     label: '机器人',
     items: [
+      { id: 'fmbot', name: 'FMBot 内核', icon: 'sparkles', keys: 'fmbot agent skillforge 自我改进 目标 审批 轨迹' },
       { id: 'humanlike', name: '拟人模式', icon: 'spark', badge: 'humanlike', keys: 'humanlike 拟人 主动 发言 persona' },
       { id: 'actions', name: '操作台', icon: 'wand', keys: 'action 操作 动作 发送 重启' },
       { id: 'tools', name: '工具与审计', icon: 'wrench', keys: 'tool 工具 审计 调用' },

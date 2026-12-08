@@ -29,6 +29,28 @@ ROOT = Path(__file__).resolve().parent
 STATE_PATH = Path(os.environ.get("FM_ADMIN_STATE", "/data/fm-admin-state.json"))
 AUTH_PATH = Path(os.environ.get("FM_ADMIN_AUTH", str(STATE_PATH.parent / "auth.json")))
 DOMAIN_URL = os.environ.get("FM_DOMAIN_URL", "http://127.0.0.1:8077").rstrip("/")
+FMBOT_URL = os.environ.get("FM_BOT_URL", "http://172.20.0.1:18800").rstrip("/")
+
+
+def _fmbot_req(method: str, path: str, payload: dict | None = None, timeout: float = 15.0) -> dict:
+    url = FMBOT_URL + path
+    hdrs = {"Accept": "application/json"}
+    data = None
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        hdrs["Content-Type"] = "application/json"
+    req = Request(url, data=data, headers=hdrs, method=method)
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="replace"))
+    except HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        try:
+            return json.loads(body)
+        except Exception:
+            return {"ok": False, "error": f"HTTP {exc.code}: {body[:300]}"}
+    except Exception as exc:
+        return {"ok": False, "error": f"fmbot unreachable: {exc}"}
 RPC_ENABLED = os.environ.get("FM_RPC_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
 RPC_HOST = os.environ.get("FM_RPC_HOST", "127.0.0.1")
 RPC_PORT = int(os.environ.get("FM_RPC_PORT", "38765"))
@@ -2857,6 +2879,60 @@ class Api(BaseHTTPRequestHandler):
                     raise v2.ApiError("请求体必须是 JSON 对象")
                 data = v2.deploy_act(payload.get("action"), payload.get("target") or "bot")
                 record_audit("deploy", "ops", f"{payload.get('action')}:{payload.get('target') or 'bot'}", actor)
+            elif route.startswith("fmbot/"):
+                sub = route.removeprefix("fmbot/")
+                if sub == "overview":
+                    if self.command != "GET":
+                        method_not_allowed("GET")
+                        return
+                    with ThreadPoolExecutor(max_workers=6) as pool:
+                        f_h = pool.submit(_fmbot_req, "GET", "/health", None, 4.0)
+                        f_c = pool.submit(_fmbot_req, "GET", "/v1/config", None, 4.0)
+                        f_s = pool.submit(_fmbot_req, "GET", "/v1/skills", None, 4.0)
+                        f_g = pool.submit(_fmbot_req, "GET", "/v1/goals", None, 4.0)
+                        f_a = pool.submit(_fmbot_req, "GET", "/v1/approvals", None, 4.0)
+                        f_t = pool.submit(_fmbot_req, "GET", "/v1/traces", None, 4.0)
+                        f_hl = pool.submit(_fmbot_req, "GET", "/v1/humanlike", None, 4.0)
+                        f_rf = pool.submit(_fmbot_req, "GET", "/v1/reflections", None, 4.0)
+                        data = {
+                            "health": f_h.result(),
+                            "config": f_c.result(),
+                            "skills": (f_s.result().get("skills") or []),
+                            "goals": (f_g.result().get("goals") or []),
+                            "approvals": (f_a.result().get("approvals") or []),
+                            "traces": (f_t.result().get("traces") or []),
+                            "humanlike_scopes": (f_hl.result().get("scopes") or []),
+                            "reflections": (f_rf.result().get("reflections") or []),
+                        }
+                else:
+                    if self.command != "POST":
+                        method_not_allowed("POST")
+                        return
+                    if not self.require_admin():
+                        return
+                    payload = self.read_json() or {}
+                    if not isinstance(payload, dict):
+                        raise v2.ApiError("请求体必须是 JSON 对象")
+                    if sub == "ask":
+                        data = _fmbot_req("POST", "/v1/ask", payload, 90.0)
+                        record_audit("ask", "fmbot", str(payload.get("platform") or "qq"), actor)
+                    elif sub == "goals":
+                        data = _fmbot_req("POST", "/v1/goals", payload, 10.0)
+                        record_audit("goal_add", "fmbot", str(payload.get("title") or "")[:40], actor)
+                    elif sub == "goals/complete":
+                        data = _fmbot_req("POST", "/v1/goals/complete", payload, 10.0)
+                        record_audit("goal_complete", "fmbot", str(payload.get("id") or ""), actor)
+                    elif sub == "heartbeat":
+                        data = _fmbot_req("POST", "/v1/autonomy/tick", {"force": True}, 60.0)
+                        record_audit("heartbeat", "fmbot", "manual", actor)
+                    elif sub == "approvals":
+                        data = _fmbot_req("POST", "/v1/approvals/decide", payload, 20.0)
+                        record_audit("approval", "fmbot", f"{payload.get('id')}:{payload.get('approve')}", actor)
+                    elif sub == "humanlike":
+                        data = _fmbot_req("POST", "/v1/humanlike", payload, 10.0)
+                        record_audit("humanlike", "fmbot", f"{payload.get('scope') or payload.get('chat_id')}:{payload.get('enabled')}", actor)
+                    else:
+                        raise v2.ApiError(f"未知 fmbot 子路由：{sub}")
             elif route == "humanlike":
                 if self.command == "POST":
                     payload = self.read_json() or {}
