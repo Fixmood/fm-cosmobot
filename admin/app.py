@@ -2311,6 +2311,7 @@ SELFTEST_READONLY_DENY_PROBES: list[tuple[str, str, str]] = [
 
 class Api(BaseHTTPRequestHandler):
     server_version = "FMControl/0.1"
+    timeout = 25
 
     def log_message(self, _format: str, *_args: object) -> None:
         return
@@ -4953,7 +4954,9 @@ def main() -> None:
     port = int(os.environ.get("FM_ADMIN_PORT", "8090"))
     read_auth()
     print(f"FM Control Center listening on http://{host}:{port}", flush=True)
-    ThreadingHTTPServer((host, port), Api).serve_forever()
+    srv = ThreadingHTTPServer((host, port), Api)
+    srv.daemon_threads = True
+    srv.serve_forever()
 
 
 
