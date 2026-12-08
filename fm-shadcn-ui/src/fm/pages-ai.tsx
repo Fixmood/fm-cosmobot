@@ -1132,8 +1132,8 @@ export function MemoryPage() {
 
     setFiles(list)
     setPath((p) => {
-      if (p && list.some((f) => f.path === p)) return p
-      const preferred = list.find((f) => f.path === 'qq/humanlike_persona/_default.md') || list.find((f) => f.cat === 'core') || list[0]
+      if (p && list.some((f: any) => f.path === p)) return p
+      const preferred = list.find((f: any) => f.path === 'qq/humanlike_persona/_default.md') || list.find((f: any) => f.cat === 'core') || list[0]
       return preferred ? preferred.path : ''
     })
   }, [])

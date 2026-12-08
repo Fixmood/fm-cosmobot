@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import {
   Activity, Bot, CheckCircle2, Cpu, Play, Plus, RefreshCw,
-  ShieldAlert, Sparkles, Terminal, Wrench, XCircle, Zap,
+  ShieldAlert, Terminal, Wrench, XCircle, Zap,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'

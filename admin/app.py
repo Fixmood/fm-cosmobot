@@ -2608,7 +2608,7 @@ class Api(BaseHTTPRequestHandler):
         elif request.path in {"/console", "/now"}:
             if not self.require_auth(api=False):
                 return
-            self.send_static("console.html" if request.path == "/console" else "now.html")
+            self.send_static("index.html" if request.path == "/console" else "now.html")
         elif not self.require_auth():
             return
         elif request.path == "/api/now":
@@ -2737,8 +2737,8 @@ class Api(BaseHTTPRequestHandler):
         elif request.path.startswith("/api/collections/"):
             self.collection_get(request.path.removeprefix("/api/collections/"), parse_qs(request.query))
         elif request.path == "/":
-            # 2026-11-14：根路径改为新控制台（旧版挪到 /classic）
-            self.send_static("console.html")
+            # 统一从 index.html 返回最新前端入口，避免与旧 console.html hash 脱节白屏
+            self.send_static("index.html")
         elif request.path == "/classic":
             self.send_static("index.html")
         elif request.path.startswith("/static/"):

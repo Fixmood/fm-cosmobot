@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Component, useCallback, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react'
 import { Toaster } from 'sonner'
 import {
-  Activity, BookOpen, Bot, Brain, Compass, Cpu, FileText, Globe, History, Inbox, LayoutDashboard, LogOut,
+  Activity, BookOpen, Brain, Compass, Cpu, FileText, Globe, History, Inbox, LayoutDashboard, LogOut,
   MessagesSquare, Moon, PanelLeftClose, PanelLeftOpen, Puzzle, QrCode, Search, Settings, ShieldCheck, Sparkles,
   Sun, Trophy, Tv, UserRound, Users, Video,
 } from 'lucide-react'
@@ -17,6 +17,39 @@ import {
 import { cn } from '@/lib/utils'
 import { fmGet, qqAvatarUrl } from '@/lib/fm-api'
 import { PAGES } from './pages'
+
+class PageErrorBoundary extends Component<
+  { resetKey: string; onBack: () => void; children: ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null }
+  static getDerivedStateFromError(error: Error) { return { error } }
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('[FM Studio] render error:', error, info.componentStack)
+  }
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null })
+    }
+  }
+  render() {
+    if (!this.state.error) return this.props.children
+    return (
+      <div className='mx-auto max-w-lg rounded-xl border border-destructive/30 bg-card p-6 text-sm shadow-xs'>
+        <div className='font-semibold text-destructive'>当前页面渲染异常</div>
+        <div className='mt-2 break-all rounded-md bg-muted px-3 py-2 font-mono text-xs text-muted-foreground'>
+          {this.state.error.message || '未知前端异常'}
+        </div>
+        <div className='mt-4 flex gap-2'>
+          <Button size='sm' onClick={() => window.location.reload()}>刷新页面</Button>
+          <Button size='sm' variant='outline' onClick={() => { this.setState({ error: null }); this.props.onBack() }}>
+            回到概览
+          </Button>
+        </div>
+      </div>
+    )
+  }
+}
 
 /* ── 导航定义 ── */
 export type NavItem = { key: string; title: string; icon: any }
@@ -311,7 +344,7 @@ export function FmApp() {
             ))}
           </div>
           <div key={route} className='fm-page-enter flex-1 px-4 py-6 md:px-8'>
-            <Page />
+            <PageErrorBoundary resetKey={route} onBack={() => go('overview')}><Page /></PageErrorBoundary>
           </div>
         </main>
       </div>
