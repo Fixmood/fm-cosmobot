@@ -396,9 +396,19 @@ def _op_inspect_uncached() -> dict:
     return {"container": container}
 
 
+def _prefer_fmbot() -> bool:
+    st = run_docker(["inspect", "-f", "{{.State.Running}}", CONTAINER_NAME], timeout=5)
+    return not (st["ok"] and st["stdout"].strip() == "true")
+
+
 def op_restart(target: str) -> dict:
     if target != "bot":
         raise PermissionError("restart 只允许 target=bot，收到：" + (target or "(空)"))
+    if _prefer_fmbot():
+        out = subprocess.run(["systemctl", "restart", "fmbot"], capture_output=True, text=True, timeout=30)
+        if out.returncode != 0:
+            raise RuntimeError("systemctl restart fmbot 失败：" + (out.stderr or out.stdout))
+        return {"target": "bot", "restarted": True, "docker_output": "systemctl restart fmbot", "container": {"name": "fmbot.service", "status": "running", "running": True}}
     output = run_docker(["restart", "-t", "5", CONTAINER_NAME], timeout=90)
     if not output["ok"]:
         raise RuntimeError("docker restart 失败：" + (output["stderr"] or output["stdout"]))
@@ -437,6 +447,13 @@ def op_logs(params: dict) -> dict:
     grep_text = str(params.get("grep") or "").strip()[:120]
     if any(char in grep_text for char in "\x00\r\n"):
         raise ValueError("grep 不能包含换行/控制字符")
+    if _prefer_fmbot():
+        cmd = ["journalctl", "-u", "fmbot", "-n", str(tail), "--no-pager", "-o", "short-iso"]
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        lines = [{"ts": ln[:25], "text": ln[26:] if len(ln) > 26 else ln, "stream": "stdout"} for ln in (out.stdout or "").splitlines() if ln.strip()]
+        if grep_text:
+            lines = [x for x in lines if grep_text in x["text"]]
+        return {"lines": lines[-tail:], "source": "fmbot.service"}
     argv = ["logs", "--timestamps"]
     if since:
         argv += ["--since", since]
