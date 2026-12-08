@@ -14,9 +14,9 @@ import time
 import urllib.request
 from pathlib import Path
 
-OWNER_QQ = os.environ.get("FM_OWNER_QQ", "1000000001")
+OWNER_QQ = os.environ.get("FM_OWNER_QQ", "2822751355")
 STATE_FILE = Path(os.environ.get("FM_SENTINEL_STATE", "/opt/fm-agy-bridge/sentinel_state.json"))
-CONTAINERS = ("fm-cosmobot", "fm-admin", "fm-domain", "fm-mihomo", "fm-snowluma")
+CONTAINERS = ("fm-admin", "fm-domain", "fm-mihomo", "fm-snowluma")
 QUOTA_WARN_PCT = float(os.environ.get("FM_QUOTA_WARN_PCT", "15.0"))
 ALERT_COOLDOWN_SEC = int(os.environ.get("FM_SENTINEL_COOLDOWN", "7200"))
 
@@ -164,6 +164,14 @@ def collect_issues() -> dict[str, str]:
                 issues[f"docker:{name}"] = f"容器 {name} 状态异常（Running={st}）"
         except Exception as exc:
             issues[f"docker:{name}"] = f"容器 {name} 检查失败（{str(exc)[:80]}）"
+
+    # 1b. fmbot.service autonomous core health
+    try:
+        fh = _http_json("http://172.20.0.1:18800/health", timeout=5.0)
+        if not fh.get("ok"):
+            issues["service:fmbot"] = "fmbot.service 状态异常"
+    except Exception as exc:
+        issues["service:fmbot"] = f"fmbot.service 无法访问（{str(exc)[:80]}）"
 
     # 2. fm-agy-bridge health & quota
     try:
