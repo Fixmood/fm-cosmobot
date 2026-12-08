@@ -443,7 +443,7 @@ def _onebot_friend_map(force: bool = False) -> dict[str, dict]:
 
 
 def _private_chat_stats() -> dict[str, dict]:
-    fb = v2._fmbot_req("GET", "/v1/admin/groups/counts")
+    fb = _fmbot_req("GET", "/v1/admin/groups/counts")
     if isinstance(fb.get("private_stats"), dict):
         return {str(k): dict(v) for k, v in fb["private_stats"].items()}
     out: dict[str, dict] = {}
