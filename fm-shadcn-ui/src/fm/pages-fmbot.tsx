@@ -30,7 +30,6 @@ export function FmbotPage() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
 
-  const [hlScope, setHlScope] = useState('qq:private:2822751355')
   const [goalTitle, setGoalTitle] = useState('')
   const [goalInst, setGoalInst] = useState('')
   const [goalMin, setGoalMin] = useState('60')
@@ -45,9 +44,9 @@ export function FmbotPage() {
     try {
       const res = await fmGet<OverviewData>('/api/v2/fmbot/overview', 15000)
       setData(res || {})
-      if (manual) toast.success('已刷新 FMBot 运行快照')
+      if (manual) toast.success('已刷新技能与盯梢快照')
     } catch (e: any) {
-      if (manual || !data) toast.error(e?.message || '读取 FMBot 状态失败')
+      if (manual || !data) toast.error(e?.message || '读取技能与盯梢状态失败')
     } finally {
       setLoading(false)
     }
@@ -65,21 +64,6 @@ export function FmbotPage() {
       await load(false)
     } catch (e: any) {
       toast.error(e?.message || '心跳执行失败')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const toggleHumanlike = async (scope: string, enabled: boolean) => {
-    const clean = scope.trim()
-    if (!clean) return toast.warning('请先填写作用域（如 qq:private:... 或 matrix:room:...）')
-    setBusy(true)
-    try {
-      await fmPost('/api/v2/fmbot/humanlike', { scope: clean, enabled }, 10000)
-      toast.success(`${enabled ? '已开启' : '已关闭'}拟人模式：${clean}`)
-      await load(false)
-    } catch (e: any) {
-      toast.error(e?.message || '切换拟人失败')
     } finally {
       setBusy(false)
     }
@@ -162,15 +146,14 @@ export function FmbotPage() {
   const approvals = data?.approvals || []
   const traces = data?.traces || []
   const refs = data?.reflections || []
-  const hlScopes = data?.humanlike_scopes || []
   const pendingApprovals = approvals.filter((a) => a.status === 'pending')
   const activeGoals = goals.filter((g) => g.status === 'active')
 
   return (
     <div className='space-y-6'>
       <PageHeader
-        title='FMBot 自主内核'
-        desc='独立 Muse 式 Agent 内核（ReAct 循环 · SkillForge 自主造工具 · Self-Improve 自我改进 · 心跳盯梢 · OneBot/Matrix 双端通道）'
+        title='技能与盯梢'
+        desc='自主工具锻造（SkillForge）、自我改进经验池、长期盯梢目标、高风险审批与多端沙盒测试'
         actions={
           <>
             <Button variant='outline' size='sm' onClick={runHeartbeat} disabled={busy}>
@@ -187,7 +170,7 @@ export function FmbotPage() {
       <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
         <Card>
           <CardHeader className='flex flex-row items-center justify-between pb-2'>
-            <CardDescription>内核运行态</CardDescription>
+            <CardDescription>引擎运行态</CardDescription>
             <Activity className='size-4 text-muted-foreground' />
           </CardHeader>
           <CardContent>
@@ -208,7 +191,7 @@ export function FmbotPage() {
             <div className='text-2xl font-bold'>
               {(c.active_users || []).length} 私 · {(c.active_groups || []).length} 群 · {(c.matrix_active_rooms || []).length} MX
             </div>
-            <p className='mt-1 truncate text-xs text-muted-foreground'>大群由 :18801 透明分流保护</p>
+            <p className='mt-1 truncate text-xs text-muted-foreground'>QQ 与 Matrix 全渠道原生在线</p>
           </CardContent>
         </Card>
 
@@ -235,53 +218,6 @@ export function FmbotPage() {
         </Card>
       </div>
 
-      {/* 通道与拟人开关 */}
-      <Card>
-        <CardHeader>
-          <CardTitle className='flex items-center gap-2 text-base'>
-            <Sparkles className='size-4 text-primary' /> 接管范围与拟人开关双向控制
-          </CardTitle>
-          <CardDescription>支持 QQ 私聊/群、Matrix 房间拟人开关即时切换，并与 fm-domain 实时双向同步</CardDescription>
-        </CardHeader>
-        <CardContent className='space-y-4'>
-          <div className='grid gap-3 text-xs sm:grid-cols-3'>
-            <div className='rounded-lg border bg-muted/30 p-3'>
-              <div className='text-muted-foreground'>QQ 接管私聊</div>
-              <div className='mt-1 font-mono font-medium'>{(c.active_users || []).join(', ') || '无'}</div>
-            </div>
-            <div className='rounded-lg border bg-muted/30 p-3'>
-              <div className='text-muted-foreground'>QQ 接管群</div>
-              <div className='mt-1 font-mono font-medium'>{(c.active_groups || []).join(', ') || '无（由旧中枢代理）'}</div>
-            </div>
-            <div className='rounded-lg border bg-muted/30 p-3'>
-              <div className='text-muted-foreground'>Matrix 接管房间</div>
-              <div className='mt-1 truncate font-mono font-medium'>{(c.matrix_active_rooms || []).join(', ') || '无'}</div>
-            </div>
-          </div>
-
-          <div className='flex flex-wrap items-center gap-2'>
-            <span className='text-xs font-medium text-muted-foreground'>当前已开启拟人：</span>
-            {hlScopes.length ? hlScopes.map((sc) => (
-              <Badge key={sc} variant='secondary' className='gap-1.5 font-mono'>
-                {sc}
-                <button type='button' onClick={() => toggleHumanlike(sc, false)} className='ml-1 hover:text-destructive' title='关闭拟人'>×</button>
-              </Badge>
-            )) : <span className='text-xs text-muted-foreground'>暂无（全部默认标准助手模式）</span>}
-          </div>
-
-          <div className='flex flex-wrap items-center gap-2'>
-            <Input
-              className='max-w-md font-mono text-xs'
-              value={hlScope}
-              onChange={(e) => setHlScope(e.target.value)}
-              placeholder='如 qq:private:2822751355 或 matrix:room:!id:matrix.org'
-            />
-            <Button size='sm' onClick={() => toggleHumanlike(hlScope, true)} disabled={busy}>开启拟人</Button>
-            <Button size='sm' variant='outline' onClick={() => toggleHumanlike(hlScope, false)} disabled={busy}>关闭拟人</Button>
-          </div>
-        </CardContent>
-      </Card>
-
       {/* 核心选项卡：技能/自我改进/目标/审批/轨迹 */}
       <Tabs defaultValue='skills'>
         <TabsList>
@@ -295,7 +231,7 @@ export function FmbotPage() {
         <TabsContent value='skills' className='mt-4 grid gap-4 lg:grid-cols-2'>
           <Card>
             <CardHeader>
-              <CardTitle className='text-base'>Muse 自造工具库（SkillForge）</CardTitle>
+              <CardTitle className='text-base'>自造工具库（SkillForge）</CardTitle>
               <CardDescription>Agent 沙箱编写、测试通过并自动热挂载的工具</CardDescription>
             </CardHeader>
             <CardContent>
@@ -453,7 +389,7 @@ export function FmbotPage() {
                     <SelectItem value='false'>拟人：关闭</SelectItem>
                   </SelectContent>
                 </Select>
-                <Input className='min-w-64 flex-1' value={askText} onChange={(e) => setAskText(e.target.value)} placeholder='输入问题或要求 FMBot 造工具...' />
+                <Input className='min-w-64 flex-1' value={askText} onChange={(e) => setAskText(e.target.value)} placeholder='输入测试指令（或要求 FM 现场锻造新工具）...' />
                 <Button onClick={runAsk} disabled={asking}><Play className='mr-1.5 size-4' /> {asking ? '推理中…' : '发送测试'}</Button>
               </div>
               {askRes ? (

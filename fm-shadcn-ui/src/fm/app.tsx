@@ -28,7 +28,7 @@ export const NAV: { label: string; items: NavItem[] }[] = [
     { key: 'report', title: '群日报', icon: FileText },
   ] },
   { label: 'AI 与拟人', items: [
-    { key: 'fmbot', title: 'FMBot 内核', icon: Bot },
+    { key: 'skills', title: '技能与盯梢', icon: Sparkles },
     { key: 'models', title: '模型切换', icon: Cpu },
     { key: 'humanlike', title: '拟人模式', icon: Sparkles },
     { key: 'plugins', title: '插件开关', icon: Puzzle },

@@ -34,6 +34,34 @@ BOT_DB = os.path.join(RUNTIME, "cosmobot.sqlite3")
 HUMANLIKE_DIR = os.path.join(RUNTIME, "humanlike")
 GROUP_ALIASES_FILE = "/data/group_aliases.json"
 
+FMBOT_URL = os.environ.get("FM_BOT_URL", "http://172.20.0.1:18800").rstrip("/")
+
+
+def _fmbot_req(method: str, path: str, payload: dict | None = None, timeout: float = 10.0) -> dict:
+    from urllib.request import Request, urlopen
+    from urllib.error import HTTPError
+    url = FMBOT_URL + path
+    hdrs = {"Accept": "application/json"}
+    data = None
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        hdrs["Content-Type"] = "application/json"
+    req = Request(url, data=data, headers=hdrs, method=method)
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            parsed = json.loads(resp.read().decode("utf-8", errors="replace"))
+            return parsed if isinstance(parsed, dict) else {}
+    except HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        try:
+            parsed = json.loads(body)
+            return parsed if isinstance(parsed, dict) else {"ok": False, "error": body[:200]}
+        except Exception:
+            return {"ok": False, "error": f"HTTP {exc.code}: {body[:200]}"}
+    except Exception as exc:
+        return {"ok": False, "error": f"fmbot unreachable: {exc}"}
+
+
 
 def _load_group_aliases() -> dict[str, str]:
     try:
@@ -213,6 +241,9 @@ def humanlike_set_scopes(scopes: list[str]) -> dict:
 
 # ── 成员与消息 ────────────────────────────────────────────
 def member_search(query: str, limit: int = 30000) -> dict:
+    fb = _fmbot_req("GET", "/v1/admin/members?" + urlencode({"q": query or "", "limit": min(1000, max(1, int(limit or 50)))}))
+    if isinstance(fb.get("matches"), list):
+        return fb
     query = (query or "").strip()
     if not query:
         return {"matches": []}
@@ -293,6 +324,17 @@ def media_file_read(file_id: str) -> tuple[bytes, str]:
 
 def message_search(query: str, chat: str, days: int, limit: int, offset: int = 0,
                    has_images: bool = False, bot_only: bool = False) -> dict:
+    if not has_images:
+        fb = _fmbot_req("GET", "/v1/admin/messages?" + urlencode({
+            "q": query or "",
+            "chat": chat or "",
+            "days": int(days or 0),
+            "limit": int(limit or 100),
+            "offset": int(offset or 0),
+            "bot": "1" if bot_only else "0",
+        }))
+        if isinstance(fb.get("rows"), list):
+            return fb
     limit = max(1, min(200, limit))
     offset = max(0, offset)
     where = " WHERE 1=1"
@@ -338,6 +380,10 @@ def _audit_events(kind: str, days: int, limit: int) -> list[dict]:
 
 
 def tools_audit(days: int, tool: str, status: str, limit: int) -> dict:
+    fb = _fmbot_req("GET", "/v1/admin/tools?" + urlencode({"days": days, "tool": tool or "", "status": status or "", "limit": limit}))
+    if isinstance(fb.get("audit_rows"), list):
+        rows = fb["audit_rows"]
+        return {"rows": rows, "count": len(rows)}
     events = _audit_events("tool_call_finished", days, limit)
     rows = []
     for item in events:
@@ -354,6 +400,10 @@ def tools_audit(days: int, tool: str, status: str, limit: int) -> dict:
 
 
 def tools_stats(days: int) -> dict:
+    fb = _fmbot_req("GET", "/v1/admin/tools?" + urlencode({"days": days, "limit": 200}))
+    if isinstance(fb.get("stats_rows"), list):
+        rows = fb["stats_rows"]
+        return {"rows": rows, "total_calls": int(fb.get("total_calls") or sum(int(r.get("calls") or 0) for r in rows))}
     events = _audit_events("tool_call_finished", days, 5000)
     stats: dict[str, dict] = {}
     for item in events:
@@ -376,10 +426,15 @@ def groups_overview(domain: Callable[[str], Any]) -> dict:
     if isinstance(items, dict):
         items = items.get("groups", [])
     scopes = set(humanlike_scopes())
-    counts = {str(row.get("chat_id")): row.get("n") for row in _query(
-        "SELECT chat_id, COUNT(*) n FROM chat_log GROUP BY chat_id")}
-    chat_groups = {str(row.get("chat_id")) for row in _query(
-        "SELECT DISTINCT CAST(chat_id AS TEXT) chat_id FROM chat_log WHERE kind_key='ChatGroup' AND chat_id IS NOT NULL")}
+    fb_gc = _fmbot_req("GET", "/v1/admin/groups/counts")
+    if isinstance(fb_gc.get("counts"), dict):
+        counts = {str(k): int(v) for k, v in fb_gc["counts"].items()}
+        chat_groups = {str(x) for x in (fb_gc.get("chat_groups") or [])}
+    else:
+        counts = {str(row.get("chat_id")): row.get("n") for row in _query(
+            "SELECT chat_id, COUNT(*) n FROM chat_log GROUP BY chat_id")}
+        chat_groups = {str(row.get("chat_id")) for row in _query(
+            "SELECT DISTINCT CAST(chat_id AS TEXT) chat_id FROM chat_log WHERE kind_key='ChatGroup' AND chat_id IS NOT NULL")}
 
     by_id: dict[str, dict] = {}
     for group in items if isinstance(items, list) else []:
@@ -425,6 +480,16 @@ def groups_overview(domain: Callable[[str], Any]) -> dict:
 
 
 def group_detail(group_id: str, domain: Callable[[str], Any]) -> dict:
+    fb = _fmbot_req("GET", "/v1/admin/groups/detail?" + urlencode({"group_id": group_id}))
+    if "messages" in fb and isinstance(fb.get("recent"), list):
+        return {
+            "group_id": group_id,
+            "humanlike": f"qq:group:{group_id}" in set(humanlike_scopes()),
+            "messages": int(fb.get("messages") or 0),
+            "recent": fb.get("recent") or [],
+            "top_senders": fb.get("top_senders") or [],
+            "domain_state": domain(f"/group-state?group_id={group_id}") or {},
+        }
     detail = {
         "group_id": group_id,
         "humanlike": f"qq:group:{group_id}" in set(humanlike_scopes()),
@@ -477,21 +542,40 @@ def overview(domain: Callable[[str], Any], rpc: Callable[[str, Any], Any]) -> di
     stats = domain("/stats") or {}
     inner = stats.get("data") if isinstance(stats, dict) else None
     stats = inner if isinstance(inner, dict) else stats if isinstance(stats, dict) else {}
-    counts = {}
-    for row in _query("SELECT COUNT(*) n FROM chat_log"):
-        counts["messages"] = row["n"]
-    for row in _query("SELECT COUNT(*) n FROM chat_log WHERE is_bot=1"):
-        counts["bot_messages"] = row["n"]
-    for row in _query("SELECT COUNT(DISTINCT sender_id) n FROM chat_log WHERE is_bot=0"):
-        counts["senders"] = row["n"]
-    last = _query("SELECT MAX(recorded_at) at FROM chat_log")
+    fb_ov = _fmbot_req("GET", "/v1/admin/overview")
+    fb_cfg = _fmbot_req("GET", "/v1/config")
+    if "messages" in fb_ov:
+        counts = {
+            "messages": int(fb_ov.get("messages") or 0),
+            "bot_messages": int(fb_ov.get("bot_messages") or 0),
+            "senders": int(fb_ov.get("senders") or 0),
+        }
+        last_at = str(fb_ov.get("last_at") or "")[:19]
+    else:
+        counts = {}
+        for row in _query("SELECT COUNT(*) n FROM chat_log"):
+            counts["messages"] = row["n"]
+        for row in _query("SELECT COUNT(*) n FROM chat_log WHERE is_bot=1"):
+            counts["bot_messages"] = row["n"]
+        for row in _query("SELECT COUNT(DISTINCT sender_id) n FROM chat_log WHERE is_bot=0"):
+            counts["senders"] = row["n"]
+        last = _query("SELECT MAX(recorded_at) at FROM chat_log")
+        last_at = str((last[0]["at"] if last else "") or "")[:19]
+    active_p = str(fb_cfg.get("primary_provider") or "")
+    active_m = (
+        fb_cfg.get("agy_model") or "gemini-4-hydrogen" if active_p == "agy" else
+        fb_cfg.get("codex_model") or "gpt-6.2-sol" if active_p == "codex" else
+        fb_cfg.get("deepseek_model") or "deepseek-chat" if active_p == "deepseek" else
+        (chat_models[0] if chat_models else "")
+    )
     return {
         "config": _mask_secret_values(config),
-        "chat_model": chat_models[0] if chat_models else "",
-        "reasoning_effort": efforts[0] if efforts else "",
+        "chat_model": active_m,
+        "primary_provider": active_p,
+        "reasoning_effort": str(fb_cfg.get("reasoning_effort") or (efforts[0] if efforts else "")),
         "health": health,
         "stats": stats,
-        "chat": {**counts, "last_at": str((last[0]["at"] if last else "") or "")[:19]},
+        "chat": {**counts, "last_at": last_at},
         "humanlike": humanlike_state(),
         "tools": tools_stats(7),
         "now": time.time(),
@@ -556,6 +640,15 @@ def browse_rows(table: str, q: str, limit: int, offset: int) -> dict:
 
 
 def all_members(limit: int = 500) -> dict:
+    fb = _fmbot_req("GET", "/v1/admin/members?" + urlencode({"limit": limit}))
+    if isinstance(fb.get("items"), list):
+        members = [{
+            "user_id": str(it.get("sender_id") or ""),
+            "messages": int(it.get("messages") or 0),
+            "last_at": str(it.get("last_seen") or ""),
+            "aliases": [str(it.get("name") or it.get("sender_id") or "")],
+        } for it in fb["items"] if it.get("sender_id")]
+        return {"members": members, "count": len(members)}
     rows = _query(
         "SELECT sender_id, sender_username, COUNT(*) n, MAX(recorded_at) last_at "
         "FROM chat_log WHERE is_bot=0 AND sender_id IS NOT NULL "
@@ -652,6 +745,9 @@ def _chat_label(chat_id: str, kind: str, names: dict[str, str]) -> str:
 
 # ── 图表数据（聊天量 / 工具调用 / 活跃群）─────────────────────
 def charts_messages(days: int = 14, chat: str = "") -> list[dict]:
+    fb = _fmbot_req("GET", "/v1/admin/analytics/messages?" + urlencode({"days": days, "chat": chat or ""}))
+    if isinstance(fb.get("daily"), list):
+        return [{"date": d["date"], "total": d["total"], "bot": d["bot"], "human": d["human"]} for d in fb["daily"]]
     """按天统计聊天量：返回 [{date,total,bot,human}]，日期按本地时区，缺日补 0。"""
     days, since, dates = _day_window(days)
     sql = (
@@ -679,6 +775,9 @@ def charts_messages(days: int = 14, chat: str = "") -> list[dict]:
 
 
 def charts_tools(days: int = 14) -> list[dict]:
+    fb = _fmbot_req("GET", "/v1/admin/tools?" + urlencode({"days": days}))
+    if isinstance(fb.get("charts"), list):
+        return [{"date": c["date"], "count": c["calls"]} for c in fb["charts"]]
     """按天统计工具调用次数：返回 [{date,count}]，缺日补 0。"""
     days, since, dates = _day_window(days)
     rows = _query(
@@ -692,6 +791,18 @@ def charts_tools(days: int = 14) -> list[dict]:
 
 
 def top_groups(days: int = 30, limit: int = 15, domain: Any = None) -> list[dict]:
+    fb = _fmbot_req("GET", "/v1/admin/analytics/groups?" + urlencode({"days": days, "limit": limit}))
+    if isinstance(fb.get("items"), list):
+        names = _group_names(domain)
+        return [{
+            "chat_id": str(it.get("chat_id") or ""),
+            "name": _chat_label(str(it.get("chat_id") or ""), str(it.get("kind_key") or ""), names),
+            "messages": int(it.get("total") or 0),
+            "bot": int(it.get("bot") or 0),
+            "human": int(it.get("human") or 0),
+            "kind": str(it.get("kind_key") or ""),
+            "last_at": _local_time(it.get("last_at")),
+        } for it in fb["items"]]
     """最近 N 天消息量最多的会话：[{chat_id,name,messages,...}]。"""
     days, since, _ = _day_window(days)
     limit = _int_param(limit, 15, 1, 100)
@@ -2301,16 +2412,25 @@ def doctor_check(domain: Callable[..., Any], rpc: Callable[..., Any]) -> dict:
     """GET /api/v2/doctor：7 项核心全链路快速体检。"""
     checks: list[dict] = []
 
-    # 1. CosmoBot RPC
-    t0 = time.monotonic()
+    # 1. FM Bot Core (18800)
     try:
-        r = rpc("health") if callable(rpc) else None
+        t0 = time.monotonic()
+        fh = _fmbot_req("GET", "/health", timeout=3.0)
         ms = round((time.monotonic() - t0) * 1000, 1)
-        ok = bool(r is not None)
-        checks.append({"id": "cosmobot_rpc", "name": "CosmoBot RPC (38765)", "ok": ok, "level": "ok" if ok else "bad",
-                       "detail": f"响应 {ms} ms" if ok else "RPC 无响应"})
+        ok = bool(fh.get("ok"))
+        checks.append({
+            "id": "fmbot_core",
+            "name": "FM Bot 核心服务 (18800)",
+            "ok": ok,
+            "level": "ok" if ok else "bad",
+            "detail": (
+                f"在线 ({ms} ms · 模型 {fh.get('primary_provider')} · 技能 {fh.get('custom_skills', 0)} · "
+                f"QQ {'ON' if fh.get('onebot_enabled') else 'OFF'} / MX {'ON' if fh.get('matrix_enabled') else 'OFF'})"
+                if ok else str(fh.get("error") or "无响应")[:120]
+            ),
+        })
     except Exception as exc:
-        checks.append({"id": "cosmobot_rpc", "name": "CosmoBot RPC (38765)", "ok": False, "level": "bad", "detail": str(exc)[:120]})
+        checks.append({"id": "fmbot_core", "name": "FM Bot 核心服务 (18800)", "ok": False, "level": "bad", "detail": str(exc)[:120]})
 
     # 2. fm-domain & /humanlike
     try:
@@ -2325,13 +2445,19 @@ def doctor_check(domain: Callable[..., Any], rpc: Callable[..., Any]) -> dict:
     except Exception as exc:
         checks.append({"id": "fm_domain", "name": "FM-Domain 与拟人接口", "ok": False, "level": "bad", "detail": str(exc)[:120]})
 
-    # 3. SQLite 聊天库
+    # 3. SQLite 全量聊天记录库
     try:
-        cnt = _query("SELECT COUNT(*) n FROM chat_log")[0]["n"]
-        checks.append({"id": "chat_db", "name": "聊天记录库 (cosmobot.sqlite3)", "ok": True, "level": "ok",
-                       "detail": f"可读 · 共 {cnt:,} 条历史消息"})
+        ov = _fmbot_req("GET", "/v1/admin/overview", timeout=3.0)
+        if "messages" in ov:
+            cnt = int(ov["messages"])
+            checks.append({"id": "chat_db", "name": "全量聊天记录库 (fmbot.db)", "ok": True, "level": "ok",
+                           "detail": f"可读 · 共 {cnt:,} 条全量消息"})
+        else:
+            cnt = _query("SELECT COUNT(*) n FROM chat_log")[0]["n"]
+            checks.append({"id": "chat_db", "name": "聊天记录库 (cosmobot.sqlite3)", "ok": True, "level": "ok",
+                           "detail": f"可读 · 共 {cnt:,} 条历史消息"})
     except Exception as exc:
-        checks.append({"id": "chat_db", "name": "聊天记录库 (cosmobot.sqlite3)", "ok": False, "level": "bad", "detail": str(exc)[:120]})
+        checks.append({"id": "chat_db", "name": "全量聊天记录库 (fmbot.db)", "ok": False, "level": "bad", "detail": str(exc)[:120]})
 
     # 4. 媒体图片缓存
     media_dir = os.path.join(RUNTIME, "media-cache")
@@ -2506,34 +2632,20 @@ def _llm_sections() -> tuple[dict, dict, dict, str]:
 
 
 def models_overview(rpc: Callable[..., Any] | None = None) -> dict:
-    """GET /api/v2/models：解析 config.toml 的聊天/图片/语音 provider + 当前选择。"""
-    chat, image, audio, error = _llm_sections()
-    selection = _read(MODEL_SELECTION_PATH, 4096).strip()
-    rpc_models: list[dict] = []
-    rpc_error = ""
-    current_provider = ""
-    if callable(rpc):
-        try:
-            status = rpc("config.model", {"action": "status"})
-        except Exception as exc:  # noqa: BLE001
-            status = {"ok": False, "error": str(exc)}
-        if isinstance(status, dict) and status.get("ok"):
-            data = status.get("data") if isinstance(status.get("data"), dict) else {}
-            for item in data.get("models") or []:
-                if not isinstance(item, dict):
-                    continue
-                rpc_models.append({
-                    "provider": str(item.get("provider") or ""),
-                    "model": str(item.get("model") or ""),
-                    "current": bool(item.get("current")),
-                    "configured_default": bool(item.get("configured_default")),
-                })
-                if item.get("current"):
-                    current_provider = str(item.get("provider") or "")
-        else:
-            rpc_error = str(status.get("error") or "") if isinstance(status, dict) else "RPC 返回异常"
+    """GET /api/v2/models：实时从 FMBot (/v1/config) 读取当前主模型家族与配置列表。"""
+    chat, image, audio, _error = _llm_sections()
+    fb_cfg = _fmbot_req("GET", "/v1/config", timeout=4.0)
+    fb_p = str(fb_cfg.get("primary_provider") or "").strip().lower()
+    agy_m = str(fb_cfg.get("agy_model") or "").strip() or "gemini-4-hydrogen-medium"
+    codex_m = str(fb_cfg.get("codex_model") or "").strip() or "gpt-6.2-sol"
+    ds_m = str(fb_cfg.get("deepseek_model") or "").strip() or "deepseek-chat"
+    cur_effort = str(fb_cfg.get("reasoning_effort") or "").strip().lower() or "medium"
+
+    provider_alias = {"agy": "agy-acp", "codex": "fm-codex", "deepseek": "deepseek-flash"}
+    current_provider = provider_alias.get(fb_p, "")
     if not current_provider:
-        current_provider = selection
+        current_provider = _read(MODEL_SELECTION_PATH, 4096).strip() or "agy-acp"
+
     providers = []
     for name in sorted(chat.keys()):
         profile = chat.get(name) if isinstance(chat.get(name), dict) else {}
@@ -2546,7 +2658,7 @@ def models_overview(rpc: Callable[..., Any] | None = None) -> dict:
             "api_key_configured": bool(profile.get("api_key")),
             "api_key_masked": _mask_api_key(profile.get("api_key")),
             "current": name == current_provider,
-            "source": "config.toml",
+            "source": "fmbot" if fb_p else "config.toml",
         })
     image_providers = []
     for name in sorted(image.keys()):
@@ -2570,94 +2682,128 @@ def models_overview(rpc: Callable[..., Any] | None = None) -> dict:
             "api_key_configured": bool(profile.get("api_key")),
             "api_key_masked": _mask_api_key(profile.get("api_key")),
         })
-    current_entry = next((item for item in providers if item["provider"] == current_provider), None)
+
+    families = [
+        {
+            "id": "gemini",
+            "title": "Gemini 系列（Antigravity 主通道）",
+            "hot_switch": True,
+            "badge": "热切换 · 多模态识图",
+            "models": [
+                {
+                    "id": "gemini-4-hydrogen",
+                    "name": "Gemini 4 Hydrogen",
+                    "provider": "agy-acp",
+                    "desc": "日常主力多模态大模型，快速响应且支持读图",
+                    "active": current_provider == "agy-acp" and ("hydrogen" in agy_m or not agy_m),
+                    "current_effort": cur_effort if current_provider == "agy-acp" else "medium",
+                    "efforts": ["low", "medium", "high"],
+                },
+                {
+                    "id": "gemini-3.1-pro",
+                    "name": "Gemini 3.1 Pro",
+                    "provider": "agy-acp",
+                    "desc": "深度推理与长文档分析模型",
+                    "active": current_provider == "agy-acp" and "3.1" in agy_m,
+                    "current_effort": cur_effort if current_provider == "agy-acp" else "medium",
+                    "efforts": ["low", "medium", "high"],
+                },
+            ],
+        },
+        {
+            "id": "codex",
+            "title": "OpenAI Codex / GPT 系列",
+            "hot_switch": True,
+            "badge": "热切换 · 代码与画图接力",
+            "models": [
+                {
+                    "id": "gpt-6.2-sol",
+                    "name": "GPT-6.2-Sol",
+                    "provider": "fm-codex",
+                    "desc": "Codex 代理主通道，支持复杂推理与多模态识图",
+                    "active": current_provider == "fm-codex" and ("6.2" in codex_m or "5.4" not in codex_m),
+                    "current_effort": cur_effort if current_provider == "fm-codex" else "medium",
+                    "efforts": ["low", "medium", "high"],
+                },
+                {
+                    "id": "gpt-5.4",
+                    "name": "GPT-5.4",
+                    "provider": "fm-codex",
+                    "desc": "稳定兼容版 GPT-5.4 通道",
+                    "active": current_provider == "fm-codex" and "5.4" in codex_m,
+                    "current_effort": cur_effort if current_provider == "fm-codex" else "medium",
+                    "efforts": ["low", "medium", "high"],
+                },
+            ],
+        },
+        {
+            "id": "deepseek",
+            "title": "DeepSeek 系列（保底热备）",
+            "hot_switch": True,
+            "badge": "热切换 · 永不宕机兜底",
+            "models": [
+                {
+                    "id": "deepseek-chat",
+                    "name": "DeepSeek-V4.1-Flash",
+                    "provider": "deepseek-flash",
+                    "desc": "超低延迟纯文本对话与高并发兜底通道",
+                    "active": current_provider.startswith("deepseek"),
+                    "current_effort": "low",
+                    "efforts": ["low", "high"],
+                },
+            ],
+        },
+    ]
+    active_model = agy_m if current_provider == "agy-acp" else (codex_m if current_provider == "fm-codex" else ds_m)
+    active_label = f"{active_model} ({fb_p or current_provider})"
     return {
         "config_path": CONFIG_TOML_PATH,
         "selection_path": MODEL_SELECTION_PATH,
-        "selection_file": {"path": MODEL_SELECTION_PATH, "content": selection, "exists": os.path.isfile(MODEL_SELECTION_PATH)},
         "current_provider": current_provider,
-        "current_model": (current_entry or {}).get("model", ""),
-        "current_effort": (current_entry or {}).get("reasoning_effort", ""),
+        "current_model": active_model,
+        "current_effort": cur_effort,
+        "active_model_label": active_label,
+        "families": families,
         "chat_providers": providers,
         "image_providers": image_providers,
         "audio_providers": audio_providers,
         "chat_provider_names": [item["provider"] for item in providers],
         "efforts": ["low", "medium", "high"],
-        "rpc": {"ok": not bool(rpc_error), "error": rpc_error, "models": rpc_models,
-                "endpoint": "config.model action=status"},
-        "switch_endpoint": "POST /api/v2/models/switch {provider, effort?}",
-        "note": "切 model 走 RPC config.model switch（带 probe，热生效）；只改 reasoning_effort 时写 config.toml 并需要重启 bot。",
+        "rpc": {"ok": bool(fb_p), "error": str(fb_cfg.get("error") or ""), "models": [], "endpoint": "fmbot /v1/config"},
+        "switch_endpoint": "POST /api/v2/models/switch {provider, model_id?, effort?}",
+        "note": "所有模型与思维强度均直接热切换生效，无需重启服务。",
     }
 
 
-def models_switch(provider: object, effort: object, rpc: Callable[..., Any] | None) -> dict:
-    """POST /api/v2/models/switch：RPC 在线切换（via=rpc）或改 config.toml 的 effort（via=file，需重启）。"""
+def models_switch(provider: object, effort: object, rpc: Callable[..., Any] | None = None,
+                  model_id: object = "") -> dict:
+    """POST /api/v2/models/switch：直接通过 FMBot /v1/models/switch 在线热切换。"""
     name = str(provider or "").strip()
     if not name:
-        raise ApiError("缺少 provider（例如 deepseek-flash / deepseek-flash-high）")
-    chat, _, _, _ = _llm_sections()
-    if name not in chat:
-        raise ApiError("未知 chat provider：%s（可用：%s）" % (name, "、".join(sorted(chat)) or "无"), 400)
-    profile = chat.get(name) if isinstance(chat.get(name), dict) else {}
-    file_effort = str(profile.get("reasoning_effort") or "")
+        raise ApiError("缺少 provider（例如 agy-acp / fm-codex / deepseek-flash）")
     wanted_effort = str(effort or "").strip().lower()
     if wanted_effort and wanted_effort not in ("low", "medium", "high"):
         raise ApiError("effort 只支持 low / medium / high")
-    # 只改 effort（且和配置文件不同）→ 文件模式，必须重启
-    if wanted_effort and wanted_effort != file_effort:
-        try:
-            text = _read_bytes(CONFIG_TOML_PATH).decode("utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            raise ApiError("读取 config.toml 失败：" + str(exc), 500)
-        new_text = _set_provider_effort(text, name, wanted_effort)
-        if new_text == text:
-            raise ApiError("在 config.toml 里找不到 provider %s 的 reasoning_effort 行，无法修改" % name, 500)
-        saved = config_toml_write(new_text, "admin")
-        return {
-            "via": "file",
-            "provider": name,
-            "previous_effort": file_effort,
-            "effort": wanted_effort,
-            "restart_required": True,
-            "applied": False,
-            "saved": saved,
-            "note": "reasoning_effort 已写入 config.toml（含备份+校验），需要重启 fm-cosmobot 生效。",
-        }
-    if not callable(rpc):
-        raise ApiError("Cosmobot RPC 未启用，无法在线切换模型；可改 config.toml 后重启 bot。", 502)
-    switch = rpc("config.model", {"action": "switch", "target": name})
-    switch_ok = isinstance(switch, dict) and bool(switch.get("ok"))
-    switch_error = str(switch.get("error") or "") if isinstance(switch, dict) else "RPC 返回异常"
-    # 探测 + 选择可能超过 4s 默认超时：超时后回读状态再判断是否已经切换成功。
-    current, current_model, current_effort = "", "", ""
-    status = rpc("config.model", {"action": "status"})
-    if isinstance(status, dict) and status.get("ok"):
-        data = status.get("data") if isinstance(status.get("data"), dict) else {}
-        for item in data.get("models") or []:
-            if not isinstance(item, dict) or not item.get("current"):
-                continue
-            current = str(item.get("provider") or "")
-            current_model = str(item.get("model") or "")
-            break
-    if not switch_ok and current != name:
-        raise ApiError("在线切换模型失败：" + (switch_error or "RPC 返回失败"), 502)
-    switch_data = switch.get("data") if isinstance(switch, dict) and isinstance(switch.get("data"), dict) else {}
-    applied = current == name
-    current_entry = next((value for key, value in chat.items() if key == current), {})
-    current_effort = str((current_entry or {}).get("reasoning_effort") or "") if isinstance(current_entry, dict) else ""
+    wanted_model = str(model_id or "").strip()
+    if name == "agy-acp" and wanted_model == "gemini-4-hydrogen" and wanted_effort in ("low", "medium", "high"):
+        wanted_model = f"gemini-4-hydrogen-{wanted_effort}"
+    res = _fmbot_req(
+        "POST",
+        "/v1/models/switch",
+        {"provider": name, "model_id": wanted_model, "effort": wanted_effort},
+        timeout=10.0,
+    )
+    if not res.get("ok"):
+        raise ApiError("在线切换模型失败：" + str(res.get("error") or "fmbot 无响应"), 502)
     return {
-        "via": "rpc",
+        "via": "fmbot",
         "provider": name,
-        "effort": current_effort or file_effort,
-        "selected_model": current_model or str(profile.get("model") or ""),
-        "restart_required": not applied,
-        "applied": applied,
-        "rpc_response": {"saved": bool(switch_data.get("saved", applied)),
-                         "applied": bool(switch_data.get("applied", applied)),
-                         "error": switch_error},
-        "verify": {"current_provider": current, "matched": applied,
-                   "probe": "bot 侧 probeChatModel 通过后才会切换"},
-        "note": "" if applied else "RPC 已返回但状态回读未确认切换，请到 /api/v2/models 复查。",
+        "primary_provider": res.get("primary_provider"),
+        "selected_model": wanted_model or res.get("model_id") or "",
+        "effort": wanted_effort or res.get("effort") or "",
+        "restart_required": False,
+        "applied": True,
+        "note": f"已热切换至 {wanted_model or res.get('primary_provider')}（实时生效，无需重启）",
     }
 
 

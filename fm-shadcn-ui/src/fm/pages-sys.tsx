@@ -514,7 +514,7 @@ export function ConfigPage() {
             <Button variant='outline' size='sm' onClick={setPrefixText}>设为前缀</Button>
             <Button variant='outline' size='sm' onClick={async () => { await fmPost('/api/v2/prefix', { action: 'off' }); setPrefix(await fmGet('/api/v2/prefix').catch(() => prefix)); toast.success('已关闭前缀（重启生效）') }}>关闭前缀</Button>
             <Button variant='outline' size='sm' onClick={async () => { await fmPost('/api/v2/prefix', { action: 'reset' }); setPrefix(await fmGet('/api/v2/prefix').catch(() => prefix)); toast.success('已恢复默认（重启生效）') }}>恢复默认</Button>
-            <Button size='sm' onClick={async () => { if (await confirmAsk('立即重启 fm-cosmobot？', '使前缀与配置生效。', true)) { await fmPost('/api/v2/prefix/apply', {}); toast.success('已触发重启') } }}>重启 Bot 生效</Button>
+            <Button size='sm' onClick={async () => { if (await confirmAsk('立即重启 FM Bot 服务？', '使前缀与配置生效。', true)) { await fmPost('/api/v2/prefix/apply', {}); toast.success('已触发重启') } }}>重启 Bot 生效</Button>
           </div>
         </CardContent>
       </Card>
@@ -585,7 +585,7 @@ export function OpsPage() {
     ])
     setData({
       logs: logs.lines || logs.items || [],
-      logContainer: logs.container || 'fm-cosmobot',
+      logContainer: logs.container || 'fmbot.service',
       errs: errs.items || errs.recent || [],
       host: ops.host || {},
       containers: ops.containers || [],
@@ -600,7 +600,7 @@ export function OpsPage() {
     try {
       const logPath = '/api/v2/ops/logs?tail=80' + (logGrep.trim() ? '&grep=' + encodeURIComponent(logGrep.trim()) : '')
       const logs = await fmGet(logPath)
-      setData((prev: any) => prev ? { ...prev, logs: logs.lines || logs.items || [], logContainer: logs.container || 'fm-cosmobot' } : prev)
+      setData((prev: any) => prev ? { ...prev, logs: logs.lines || logs.items || [], logContainer: logs.container || 'fmbot.service' } : prev)
     } catch (e: any) { toast.error('日志刷新失败：' + e.message) }
     finally { setLogLoading(false) }
   }
@@ -630,7 +630,7 @@ export function OpsPage() {
           <div className='flex flex-wrap items-center gap-2'>
             <Button variant='outline' size='sm' onClick={() => load(logGrep)}><RefreshCw className='mr-1.5 size-3.5' />刷新全部</Button>
             <Button variant='outline' size='sm' onClick={async () => { await fmPost('/api/v2/backup/create', {}); toast.success('备份创建成功'); load(logGrep) }}>立即备份</Button>
-            <Button variant='destructive' size='sm' onClick={async () => { if (await confirmAsk('重启 fm-cosmobot？', '群消息将短暂离线几秒。', true)) { await fmPost('/api/v2/deploy/act', { target: 'fm-cosmobot', action: 'restart' }); toast.success('已触发重启') } }}>重启 Bot</Button>
+            <Button variant='destructive' size='sm' onClick={async () => { if (await confirmAsk('重启 FM Bot 服务？', '群消息将短暂离线几秒。', true)) { await fmPost('/api/v2/deploy/act', { target: 'fmbot', action: 'restart' }); toast.success('已触发重启') } }}>重启 Bot</Button>
           </div>
         } />
       <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>

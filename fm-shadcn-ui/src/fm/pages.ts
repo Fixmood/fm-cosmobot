@@ -10,6 +10,7 @@ export const PAGES: Record<string, ComponentType> = {
   chat: ChatPage,
   history: HistoryPage,
   report: ReportPage,
+  skills: FmbotPage,
   fmbot: FmbotPage,
   models: ModelsPage,
   humanlike: HumanlikePage,

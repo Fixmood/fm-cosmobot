@@ -314,6 +314,9 @@ def analytics_messages(days: object = 14) -> dict:
     ttl = CACHE_TTLS["analytics/messages"]
 
     def build() -> dict:
+        fb = v2._fmbot_req("GET", "/v1/admin/analytics/messages?days=" + str(days_n))
+        if isinstance(fb.get("daily"), list) and isinstance(fb.get("totals"), dict):
+            return fb
         daily_sql = (
             "SELECT substr(datetime(substr(recorded_at,1,19), '+%d hours'),1,10) AS day, "
             "COUNT(*) AS total, "
@@ -580,6 +583,9 @@ def analytics_latency(days: object = 7) -> dict:
     ttl = CACHE_TTLS["analytics/latency"]
 
     def build() -> dict:
+        fb = v2._fmbot_req("GET", "/v1/admin/analytics/latency?days=" + str(days_n))
+        if isinstance(fb.get("ms"), dict) and isinstance(fb.get("histogram"), list):
+            return fb
         rows = v2._query(
             "SELECT run_id, event_kind, occurred_at, event_json FROM audit_log "
             "WHERE event_kind IN ('agent_run_started','agent_run_finished','agent_run_interrupted') "

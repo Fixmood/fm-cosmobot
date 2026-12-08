@@ -443,6 +443,9 @@ def _onebot_friend_map(force: bool = False) -> dict[str, dict]:
 
 
 def _private_chat_stats() -> dict[str, dict]:
+    fb = v2._fmbot_req("GET", "/v1/admin/groups/counts")
+    if isinstance(fb.get("private_stats"), dict):
+        return {str(k): dict(v) for k, v in fb["private_stats"].items()}
     out: dict[str, dict] = {}
     try:
         import sqlite3
@@ -3171,12 +3174,26 @@ class Api(BaseHTTPRequestHandler):
                 hidden = set(str(x) for x in (st.get("hidden_chats") or []))
                 grp_data = v2.list_groups(fetch_domain) if hasattr(v2, "list_groups") else v2.groups_overview(fetch_domain)
                 grp_names = {str(g.get("group_id")): str(g.get("name") or g.get("group_id")) for g in (grp_data.get("items") or grp_data.get("groups") or []) if g.get("group_id") is not None}
-                rows = v2._query(
-                    "SELECT chat_id, kind_key, platform_key, COUNT(*) AS cnt, MAX(recorded_at) AS last_at, "
-                    "MAX(CASE WHEN is_bot=0 AND sender_username != '' THEN sender_username ELSE '' END) AS peer_name "
-                    "FROM chat_log WHERE chat_id IS NOT NULL "
-                    "GROUP BY chat_id, kind_key, platform_key ORDER BY MAX(id) DESC LIMIT 120"
-                )
+                fb_gc = v2._fmbot_req("GET", "/v1/admin/groups/counts")
+                if isinstance(fb_gc.get("chats"), list):
+                    rows = [
+                        {
+                            "chat_id": it.get("chat_id"),
+                            "kind_key": it.get("kind_key"),
+                            "platform_key": it.get("platform_key"),
+                            "cnt": it.get("count"),
+                            "last_at": it.get("last_at"),
+                            "peer_name": it.get("peer_name"),
+                        }
+                        for it in fb_gc["chats"]
+                    ]
+                else:
+                    rows = v2._query(
+                        "SELECT chat_id, kind_key, platform_key, COUNT(*) AS cnt, MAX(recorded_at) AS last_at, "
+                        "MAX(CASE WHEN is_bot=0 AND sender_username != '' THEN sender_username ELSE '' END) AS peer_name "
+                        "FROM chat_log WHERE chat_id IS NOT NULL "
+                        "GROUP BY chat_id, kind_key, platform_key ORDER BY MAX(id) DESC LIMIT 120"
+                    )
                 seen = set()
                 items = []
                 for r in rows:

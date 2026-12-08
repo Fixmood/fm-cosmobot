@@ -131,12 +131,12 @@ export function ModelsPage() {
   }
 
   const onRestartBot = async () => {
-    if (!(await confirmAsk('重启 fm-cosmobot？', '重启后新的 DeepSeek 配置将生效，群消息会短暂离线几秒。', true))) return
+    if (!(await confirmAsk('重启 FM Bot 服务？', '重启后新的 DeepSeek 配置将生效，群消息会短暂离线几秒。', true))) return
     setBusy('restart')
     try {
-      await fmPost('/api/v2/deploy/act', { target: 'fm-cosmobot', action: 'restart' })
+      await fmPost('/api/v2/deploy/act', { target: 'fmbot', action: 'restart' })
       setNeedRestart(false)
-      toast.success('已触发重启 fm-cosmobot')
+      toast.success('已触发重启 FM Bot 服务')
     } catch (e: any) { toast.error('重启失败：' + e.message) }
     finally { setBusy('') }
   }
