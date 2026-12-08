@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Toaster } from 'sonner'
 import {
-  Activity, BookOpen, Brain, Compass, Cpu, FileText, Globe, History, Inbox, LayoutDashboard, LogOut,
+  Activity, BookOpen, Bot, Brain, Compass, Cpu, FileText, Globe, History, Inbox, LayoutDashboard, LogOut,
   MessagesSquare, Moon, PanelLeftClose, PanelLeftOpen, Puzzle, QrCode, Search, Settings, ShieldCheck, Sparkles,
   Sun, Trophy, Tv, UserRound, Users, Video,
 } from 'lucide-react'
@@ -28,6 +28,7 @@ export const NAV: { label: string; items: NavItem[] }[] = [
     { key: 'report', title: '群日报', icon: FileText },
   ] },
   { label: 'AI 与拟人', items: [
+    { key: 'fmbot', title: 'FMBot 内核', icon: Bot },
     { key: 'models', title: '模型切换', icon: Cpu },
     { key: 'humanlike', title: '拟人模式', icon: Sparkles },
     { key: 'plugins', title: '插件开关', icon: Puzzle },
@@ -257,7 +258,7 @@ export function FmApp() {
         <div className='border-t border-sidebar-border/60 p-2.5'>
           <div className={cn('flex items-center gap-2.5 rounded-xl bg-background/60 p-2 ring-1 ring-border/60', collapsed && 'justify-center p-1.5')}>
             <div className='relative shrink-0'>
-              <QQAvatar id={import.meta.env.VITE_FM_BOT_QQ || '1000000000'} name='FM' className='size-7 ring-1 ring-border' />
+              <QQAvatar id='3471095459' name='FM' className='size-7 ring-1 ring-border' />
               <span className={cn('absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background', online ? 'bg-emerald-500' : 'bg-rose-500')} />
             </div>
             {!collapsed && (
